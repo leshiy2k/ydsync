@@ -1,7 +1,7 @@
 # Запуск на NAS или сервере: положить рядом .env с YDSYNC_WEB_PASSWORD=..., затем docker compose up -d
 services:
   ydsync:
-    image: ghcr.io/OWNER/ydsync:latest      # OWNER: аккаунт GitHub, где опубликован проект
+    image: ghcr.io/leshiy2k/ydsync:latest
     container_name: ydsync
     restart: unless-stopped
     user: "1000:100"                         # владелец папок ниже
@@ -12,5 +12,6 @@ services:
       YDSYNC_WEB_PASSWORD: ${YDSYNC_WEB_PASSWORD:?задай пароль веб-интерфейса в .env}
     volumes:
       - ./config:/config                     # база, токен, выбор папок
-      - /volume2/YandexDisk:/data/mirror     # куда зеркалируется диск
-      - /volume2/YandexDisk-archive:/data/archive
+      # одной папкой: внутри создаются mirror/ (зеркало) и archive/ (архив). Два отдельных тома
+      # дали бы перенос в архив копированием, а не мгновенным переименованием
+      - /volume2/YDsync:/data

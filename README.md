@@ -68,7 +68,7 @@ sudo dnf install ydsync
 
 ### Docker (NAS, сервер)
 
-Образ `ghcr.io/leshiy2k/ydsync` (amd64, arm64). Пример `compose.yml` лежит в репозитории: пути к зеркалу и архиву поменяй на свои, пароль веб-интерфейса задаётся в `.env` (`YDSYNC_WEB_PASSWORD=...`):
+Образ `ghcr.io/leshiy2k/ydsync` (amd64, arm64). Пример `compose.yml` лежит в репозитории: путь к папке с данными поменяй на свой, пароль веб-интерфейса задаётся в `.env` (`YDSYNC_WEB_PASSWORD=...`):
 
 ```
 docker compose up -d
@@ -79,9 +79,11 @@ docker compose up -d
 ```
 docker run -d --name ydsync --restart unless-stopped --user 1000:100 -p 8384:8384 -e TZ=UTC-5 \
   -e YDSYNC_WEB_PASSWORD='<пароль>' \
-  -v /путь/config:/config -v /путь/зеркало:/data/mirror -v /путь/архив:/data/archive \
+  -v /путь/config:/config -v /путь/данные:/data \
   ghcr.io/leshiy2k/ydsync:latest
 ```
+
+Зеркало и архив лежат в одной папке `/путь/данные` (внутри `mirror/` и `archive/`): это один том, поэтому перенос в архив идёт переименованием, а не копированием. Если нужны свои пути, смонтируй общую родительскую папку и задай `mirror_root` и `archive_root` в `config.toml`.
 
 `--user` должен совпадать с владельцем папок (`chown -R 1000:100 …`); `TZ` задаёт часовой пояс журнала: можно именем зоны (`Asia/Almaty`, `Europe/Moscow`) или записью POSIX (`UTC-5` даёт местное время UTC+5, знак обратный). Значения из `config.toml` читаются при запуске: после правки `docker restart ydsync`. Правки `selection.txt` подхватываются сами. Команды в контейнере: `docker exec ydsync python -m ydsync status`.
 
