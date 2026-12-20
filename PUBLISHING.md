@@ -20,7 +20,7 @@
    - `YDSYNC_CLIENT_SECRET`: пароль приложения;
    - `GPG_PASSPHRASE`: только если у ключа есть пароль.
 4. Settings → Pages → Source: **GitHub Actions**.
-5. Settings → Environments → github-pages → Deployment branches and tags → добавить правило для меток `v*` (по умолчанию окружение пускает только ветку `main`, иначе публикация падает с «not allowed to deploy to github-pages»).
+5. Settings → Environments → github-pages → Deployment branches and tags → добавить правило для меток `v*`, правило для `main` оставить (по умолчанию окружение пускает только ветку `main`, иначе публикация падает с «not allowed to deploy to github-pages»).
 6. После первой сборки: Packages → `ydsync` → Package settings → Change visibility → Public.
 
 ## Выпуск новой версии
@@ -30,7 +30,9 @@
 3. `git add . && git commit -m "ydsync X.Y.Z" && git push`.
 4. `git tag vX.Y.Z && git push origin vX.Y.Z`. Ход сборки: вкладка Actions.
 
-Метка запускает публикацию пакетов и образа с вшитым паролем: ставь её, когда версия готова. Пересобрать ту же метку можно кнопкой Re-run во вкладке Actions или вручную (Actions → release → Run workflow).
+Метка запускает публикацию пакетов и образа с вшитым паролем: ставь её, когда версия готова. Пересобрать ту же метку можно кнопкой Re-run во вкладке Actions или вручную (Actions → release → Run workflow; запуск с ветки `main` тоже проходит, пока в окружении остались оба правила, `main` и `v*`; образ при этом пересобирается с версией из `__version__`).
+
+Сайт репозиториев при каждом выпуске пересоздаётся целиком и содержит только последнюю версию. Старые `.deb` и `.rpm` остаются во вкладке Releases: откат делается установкой нужного файла напрямую (`apt install ./ydsync_X_all.deb`, `dnf install ./….rpm`).
 
 ## Проверка после выпуска
 
