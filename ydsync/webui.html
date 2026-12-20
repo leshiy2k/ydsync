@@ -171,9 +171,9 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
   <section id="tab-trash" style="display:none"><div style="padding:8px 0">
     <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
     <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
-    <div class="xtool" style="margin-top:6px"><button id="trImpScan">Посчитать, что не сохранено в архиве</button><button id="trImpGo" disabled>Сохранить недостающее в архив</button><button id="trImpStop" disabled>Остановить</button></div>
+    <div class="xtool" style="margin-top:6px;position:static;box-shadow:none"><button id="trImpScan">Посчитать, что не сохранено в архиве</button><button id="trImpGo" disabled>Сохранить недостающее в архив</button><button id="trImpStop" disabled>Остановить</button></div>
     <p class="meta" id="trimp"></p>
-    <div id="trlist" class="xlist"></div></div></section>
+    <div id="trlist" class="xlist"></div><div id="trSent" class="meta" style="padding:10px 12px"></div></div></section>
   <section id="tab-arch" style="display:none"><div style="padding:8px 0">
     <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
     <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arReload">Обновить</button><span class="meta" id="armsg"></span></div>
@@ -911,16 +911,34 @@ function trBack() {
   const top = up.indexOf("/", 7) < 0;                      // trash:/имя -> trash:/
   loadTrash(top ? "trash:/" : up, top ? "" : trOrigin.replace(/\/[^\/]*$/, ""));
 }
+let trBusy = false, trGen = 0;
+const trObs = ("IntersectionObserver" in window) ? new IntersectionObserver(es => {
+  if (es.some(e => e.isIntersecting) && trNext !== null && trNext !== undefined && !trBusy) loadTrash(undefined, undefined, true);
+}, {rootMargin: "400px"}) : null;
 async function loadTrash(path, origin, more) {
+  if (more && trBusy) return;                              // подгрузка не накладывается на подгрузку
+  const gen = more ? trGen : ++trGen;                      // переход в другую папку отменяет устаревший ответ
+  trBusy = true;
+  try { await loadTrash1(path, origin, more, gen); } finally {
+    if (gen === trGen) {
+      trBusy = false;
+      if (trObs) { const sn = $("trSent"); trObs.unobserve(sn); trObs.observe(sn); }   // конец списка мог остаться на виду
+    }
+  }
+}
+async function loadTrash1(path, origin, more, gen) {
   if (typeof path === "string") { trPath = path; trOrigin = origin || ""; }
   const L = $("trlist");
   if (!more) { L.innerHTML = ""; trSel = new Set(); updTr(); trNext = null; }
+  $("trSent").textContent = "";
   $("trBack").disabled = trPath === "trash:/";
   $("trMore").style.display = "none";
   $("trmsg").textContent = "Загрузка…";
   let j; try { j = await api("/api/trash?path=" + encodeURIComponent(trPath) + "&origin=" + encodeURIComponent(trOrigin) + "&offset=" + (more ? trNext : 0)); } catch (x) { $("trmsg").textContent = x.message; return; }
+  if (gen !== trGen) return;
   trNext = j.next;
-  $("trMore").style.display = trNext === null || trNext === undefined ? "none" : "";
+  $("trMore").style.display = trObs || trNext === null || trNext === undefined ? "none" : "";
+  $("trSent").textContent = trNext === null || trNext === undefined ? "" : "Прокрути ниже: подгружу следующие…";
   const shown = j.offset + j.items.length;
   $("trmsg").textContent = (trPath === "trash:/" ? "" : trOrigin + " · ") + (j.total ? "Показано " + shown + " из " + j.total : "Пусто");
   for (const it of j.items) {
