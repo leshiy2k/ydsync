@@ -1,4 +1,5 @@
 name: release
+run-name: ydsync ${{ github.ref_name }}
 # Запуск: git tag v0.25.0 && git push --tags (или вручную: Actions -> release -> Run workflow)
 on:
   push:
