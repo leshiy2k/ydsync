@@ -21,7 +21,7 @@ install -m 644 packaging/ydsync.svg "$R/usr/share/icons/hicolor/scalable/apps/yd
 install -m 755 packaging/ydsync.sh "$R/usr/bin/ydsync"
 install -m 644 packaging/config.toml "$R/usr/share/doc/ydsync/config.toml.example"
 install -m 644 packaging/ydsync.service "$R/usr/lib/systemd/user/ydsync.service"
-install -m 644 README.md "$R/usr/share/doc/ydsync/README.md"
+install -m 644 README.md CHANGELOG.md "$R/usr/share/doc/ydsync/"
 
 # Подключение репозитория прямо из пакета (как у Chrome и Яндекс Браузера): нужны адрес и публичный ключ.
 #   YDSYNC_REPO_URL=https://user.github.io/ydsync YDSYNC_REPO_KEY=key.asc bash packaging/build.sh
