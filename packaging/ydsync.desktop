@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=ydsync
+Name[ru]=ydsync — зеркало Яндекс Диска
+Comment=Зеркало Яндекс Диска
+Exec=ydsync-tray --open
+Icon=ydsync
+Categories=Network;FileTransfer;
+Terminal=false
+StartupWMClass=ydsync
+Actions=Disk;Status;
+
+[Desktop Action Disk]
+Name=Открыть сайт Яндекс.Диск
+Exec=xdg-open https://disk.yandex.ru/client/disk
+
+[Desktop Action Status]
+Name=Окно состояния
+Exec=ydsync-tray

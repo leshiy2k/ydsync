@@ -1,0 +1,11 @@
+# Пример настроек ydsync. Рабочий файл создаётся программой: ~/.config/ydsync/config.toml
+# (все пути по умолчанию в домашнем каталоге; менять удобнее во вкладке «Настройки»)
+# mirror_root = "/home/user/YandexDisk"          # куда качаются файлы
+# archive_root = "/home/user/.local/share/ydsync/archive"
+# web_host = "127.0.0.1"                         # для доступа из сети: "0.0.0.0" и обязательно web_password
+# web_port = 8384
+# web_password = ""
+# download_workers = 8
+# scan_workers = 8
+# rps_max = 10.0
+# oauth_client_id = "c6722307d1a74991addbefcb45913e1a"

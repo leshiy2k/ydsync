@@ -1,0 +1,829 @@
+"""Выгрузка изменений с NAS на Диск (двусторонняя синхронизация выбранных папок).
+
+Правила:
+- файл на NAS изменён, в облаке не менялся с последней синхронизации: загружаем поверх;
+- изменён и там, и там: версия облака остаётся на месте, версия с NAS сохраняется рядом как
+  «имя (конфликт NAS дата).расширение» и тоже уходит в облако;
+- новый файл на NAS: загружаем (папки создаём);
+- файл пропал на NAS: через grace-период отправляем в корзину Диска (не навсегда);
+- защита: слишком много новых/изменённых или удаляемых файлов за проход ждут подтверждения.
+"""
+import datetime
+import hashlib
+import logging
+import os
+import posixpath
+import threading
+import time
+import concurrent.futures as cf
+
+from .api import ApiError, Cancelled, ResumeRefused
+from .selection import norm
+
+log = logging.getLogger("ydsync.up")
+
+RESUME_MIN = 32 << 20           # меньшие файлы после обрыва проще отправить заново
+RESUME_MARGIN = 16 << 20        # сколько отступить от «отправлено» (часть ушла в буферы и не дошла до сервера)
+
+SKIP_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "lost+found", "#recycle", "#snapshot", ".trash"}
+
+
+def md5_file(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def dir_empty(lp):
+    try:
+        return not any(not skip_name(e.name) for e in os.scandir(lp))
+    except OSError:
+        return False
+
+
+def skip_name(n):
+    low = n.lower()
+    return (low in SKIP_NAMES or low.startswith(".~lock") or low.startswith("~$") or low.endswith((".part", ".ydmove", ".tmp", ".crdownload"))
+            or n.startswith("@") or n.startswith(".@") or n == ".ydsync-tmp")
+
+
+def conflict_name(lp):
+    d, n = os.path.split(lp)
+    stem, ext = os.path.splitext(n)
+    day = datetime.date.today().isoformat()
+    cand = os.path.join(d, "%s (конфликт NAS %s)%s" % (stem, day, ext))
+    i = 2
+    while os.path.lexists(cand):
+        cand = os.path.join(d, "%s (конфликт NAS %s %d)%s" % (stem, day, i, ext))
+        i += 1
+    return cand
+
+
+
+class ScanAborted(Exception):
+    pass
+
+class Uploader:
+    def __init__(self, eng):
+        self.eng = eng
+        self.gone_first = {}           # путь -> когда впервые не нашли на NAS
+        self.held = set()              # удаления, ждущие подтверждения
+        self.blocked_upload = 0
+        self.blocked_up_delete = 0
+        self.ok_big_upload = False
+        self.ok_big_delete = False
+        self.restore = False
+        self.pending = {"new": 0, "mod": 0, "gone": 0}
+        self.last_scan = 0.0
+        self.adopt_last = 0.0          # когда последний раз искали файлы для принятия при выключенной выгрузке
+        self.made_dirs = set()
+        self.pending_ver = 0
+        self.running = False           # идёт обход зеркала для выгрузки
+        self.run_lock = threading.RLock()  # один проход выгрузки за раз (цикл, inotify, открытие папки)
+        self.pending_paths = set()     # файлы и папки на NAS, ещё не выгруженные в облако (для значков в интерфейсе)
+        self.new_dirs = {}             # новые пустые папки на NAS: путь -> что добавить в выбор
+        self.errors = 0
+        self.grace_next = 0.0
+        self.protect = set()           # изменены на NAS, ещё не выгружены: reconcile не должен затирать их версией облака
+
+    # ---------- управление из интерфейса ----------
+    def confirm_upload(self):
+        self.ok_big_upload = True
+        self.eng.request_cycle()
+
+    def confirm_delete(self):
+        self.ok_big_delete = True
+        self.eng.request_cycle()
+
+    def restore_held(self):
+        """Не удалять в облаке: пропавшие файлы будут скачаны обратно."""
+        self.restore = True
+        self.eng.request_cycle()
+
+    def skip_download(self, p):
+        return p in self.gone_first or p in self.held or p in self.protect
+
+    def should_run(self):
+        return self.due() or self.ok_big_upload or self.ok_big_delete or self.restore
+
+    # ---------- один проход ----------
+    def adopt_due(self):
+        """Режим «только принять»: выгрузка выключена, но файлы на устройстве, совпадающие с облаком, берём под синхронизацию."""
+        return time.time() - self.adopt_last >= self.eng.cfg.get("adopt_local_hours", 6) * 3600
+
+    def due(self):
+        return time.time() - self.last_scan >= self.eng.cfg["upload_scan_minutes"] * 60
+
+    def grace_dirs(self):
+        """Папки, где выдержка удаления истекла: пора проверить ещё раз (без полного обхода)."""
+        now = time.time()
+        if now < self.grace_next or not self.gone_first:
+            return []
+        grace = self.eng.cfg["upload_grace_minutes"] * 60
+        out = {posixpath.dirname(p) or "/" for p, t in self.gone_first.items()
+               if now - t >= grace and p not in self.held}
+        if out:
+            self.grace_next = now + 60
+        return sorted(out)
+
+    def remote_of(self, ld):
+        """Локальная папка зеркала -> путь в облаке (с учётом сокращённых длинных имён)."""
+        from .engine import fs_name
+        rel = os.path.relpath(ld, self.eng.root)
+        if rel == ".":
+            return "/"
+        p = "/"
+        for comp in rel.split(os.sep):
+            cname = comp
+            for n in self.eng.db.children(p):
+                nm = posixpath.basename(n["path"])
+                if fs_name(nm) == comp:
+                    cname = nm
+                    break
+            p = posixpath.join(p, cname)
+        return p
+
+    def run(self, dirs=None):
+        """dirs=None: полный обход зеркала; иначе точечная проверка перечисленных папок облака."""
+        with self.run_lock:
+            self.running = True
+            try:
+                self._run(dirs)
+            except ScanAborted:
+                # пришёл сигнал (смена выбора и т. п.): неполный обход ничего не выгружает и не удаляет
+                if dirs is None:
+                    self.last_scan = 0.0
+                log.info("обход для выгрузки прерван, начну заново в следующем цикле")
+            finally:
+                self.running = False
+
+    def _run(self, dirs=None):
+        eng, cfg = self.eng, self.eng.cfg
+        full = dirs is None
+        if full:
+            self.last_scan = time.time()
+        self.errors = 0
+        if full:
+            self.made_dirs.clear()      # папку могли удалить в облаке: кэш «уже создана» не должен переживать полный проход
+        if not os.path.isdir(eng.root):
+            log.error("выгрузка: папка зеркала недоступна (%s), ничего не делаю", eng.root)
+            return
+        restoring = set()
+        if self.restore:
+            self.restore = False
+            restoring = set(self.held) | set(self.gone_first)
+            self.held.clear()
+            self.gone_first.clear()
+            self.blocked_up_delete = 0
+        self.new_dirs = {}
+        adopt_only = not cfg.get("upload_enabled")
+        if adopt_only and full:
+            self.adopt_last = time.time()
+        new, mod, gone = self.scan_local(dirs)
+        if adopt_only:
+            # выгрузка выключена: только принимаем файлы, что уже есть в облаке с тем же содержимым; ничего не выгружаем,
+            # не удаляем и не создаём папок в облаке
+            if new:
+                new = self._drop_already_in_cloud(new)
+            return
+        self.make_empty_dirs()
+        if new:
+            new = self._drop_already_in_cloud(new)
+        gone = [g for g in gone if g[0] not in restoring]         # их скачает reconcile
+        cur_pending = {n[0] for n in new} | {m[0] for m in mod} | set(self.new_dirs)
+        # точечная проверка смотрит только на файлы прямо в указанных папках (не глубже), поэтому и «ждёт выгрузки»
+        # она пересчитывает только для них; метки глубже остаются до полного прохода
+        scope0 = set() if full else set(dirs)
+        self.pending_paths = {x for x in self.pending_paths
+                              if not full and x not in scope0 and (posixpath.dirname(x) or "/") not in scope0} | cur_pending
+        self.pending_ver += 1
+        if full:
+            self.pending = {"new": len(new), "mod": len(mod), "gone": len(gone)}
+            self.protect = {m[0] for m in mod if m[2]}
+        else:
+            self.protect |= {m[0] for m in mod if m[2]}
+        # --- защита от массовой выгрузки ---
+        if full:
+            self.blocked_upload = 0
+        todo_up = new + mod
+        if len(todo_up) > cfg["max_upload"] and not self.ok_big_upload:
+            self.blocked_upload = len(todo_up)
+            log.error("к выгрузке %d файлов, это больше max_upload=%d; подтверди в веб-интерфейсе", len(todo_up), cfg["max_upload"])
+            todo_up = []
+        else:
+            self.ok_big_upload = False
+        # --- удаления с выдержкой ---
+        now = time.time()
+        grace = cfg["upload_grace_minutes"] * 60
+        current = {p for p, _ in gone}
+        scope = ["/"] if full else list(dirs)
+        in_scope = lambda p: any(d == "/" or p.startswith(d.rstrip("/") + "/") for d in scope)  # noqa: E731
+        for p in list(self.gone_first):
+            if p not in current and in_scope(p):
+                del self.gone_first[p]                     # файл вернулся
+        for p in list(self.held):
+            if p not in current and in_scope(p):
+                self.held.discard(p)
+        for p, _ in gone:
+            self.gone_first.setdefault(p, now)
+        used_ok = False
+        ready = [p for p, _ in gone if now - self.gone_first[p] >= grace or p in self.held]
+        if full:
+            self.blocked_up_delete = 0
+        if len(ready) > cfg["max_upload_delete"] and not self.ok_big_delete:
+            self.blocked_up_delete = len(ready)
+            self.held |= set(ready)
+            log.error("к удалению в облаке %d файлов, это больше max_upload_delete=%d; подтверди в веб-интерфейсе",
+                      len(ready), cfg["max_upload_delete"])
+            ready = []
+        else:
+            used_ok = bool(ready and self.ok_big_delete)
+            if used_ok:
+                self.held.clear()
+            self.ok_big_delete = False
+        # --- выполнение ---
+        self.do_uploads(todo_up)
+        self.do_deletes(ready)
+        if used_ok and eng.interrupt.is_set():
+            self.ok_big_delete = True      # прервали посреди удалений: подтверждение не теряем, докончим в следующем проходе
+
+    # ---------- поиск изменений ----------
+    def scan_dirs(self, dirs):
+        """Точечная проверка: только указанные папки (и всё удалённое под ними)."""
+        eng = self.eng
+        rows = {}
+        for d in dirs:
+            # только файлы самой папки: подкаталоги не обходим вглубь, а чтение всего поддерева корня
+            # (сотни тысяч строк) держало базу занятой минутами
+            for r in eng.db.local_in_dir(d):
+                rows[r["path"]] = r
+            # удалённую на устройстве подпапку целиком (дерево внутри неё) всё же читаем: из неё уйдут удаления в облако
+            for sd in eng.db.local_subdirs(d):
+                if not os.path.lexists(eng.local_path(sd)):
+                    for r in eng.db.local_in_subtree(sd):
+                        rows[r["path"]] = r
+        noup = eng.db.noup_all()
+        new, mod, gone, seen = [], [], [], set()
+        for d in dirs:
+            if not os.path.isdir(eng.root if d == "/" else eng.local_path(d)):
+                continue
+            if eng.wanted(d):
+                self._walk(d, rows, noup, new, mod, seen, deep=False)
+            else:
+                self._walk_partial(d, noup, new, rows)
+        for p, r in rows.items():
+            if p in seen or not eng.wanted(p):
+                continue
+            if not os.path.lexists(eng.local_path(p)):
+                if eng.db.q("SELECT 1 FROM nodes WHERE path=?", (p,), fresh=False):
+                    gone.append((p, r))
+                else:
+                    eng.db.local_del(p)
+        return new, mod, gone
+
+    def scan_local(self, dirs=None):
+        eng = self.eng
+        if dirs is not None:
+            return self.scan_dirs(dirs)
+        rows = {r["path"]: r for r in eng.db.iter_local()}
+        noup = eng.db.noup_all()
+        new, mod, gone, seen = [], [], [], set()
+        roots = eng.roots()
+        for root in roots:
+            self._walk(root, rows, noup, new, mod, seen)
+        # папки, выбранные не целиком: новое на NAS внутри них тоже уходит в облако (как у родного клиента)
+        partial = set()
+        for r in roots + [x for x in eng.pins]:
+            d = posixpath.dirname(r)
+            while True:
+                partial.add(d or "/")
+                if d in ("", "/"):
+                    break
+                d = posixpath.dirname(d)
+        for d in sorted(partial):
+            if not eng.wanted(d):
+                self._walk_partial(d, noup, new, rows)
+        for p, r in rows.items():
+            if p in seen or not eng.wanted(p):
+                continue
+            if not os.path.lexists(eng.local_path(p)):
+                if eng.db.q("SELECT 1 FROM nodes WHERE path=?", (p,), fresh=False):
+                    gone.append((p, r))
+                else:
+                    eng.db.local_del(p)
+        return new, mod, gone
+
+    def _walk(self, rp, rows, noup, new, mod, seen, deep=True):
+        eng = self.eng
+        lp = eng.local_path(rp)
+        if os.path.isfile(lp):
+            self._file(rp, lp, rows, noup, new, mod, seen, node=None, check_node=True)
+            return
+        if not os.path.isdir(lp):
+            return
+        names = {}
+        for n in eng.db.children(rp):
+            names[posixpath.basename(n["path"])] = n
+        # локальное имя -> облачное (для сокращённых длинных имён)
+        from .engine import fs_name
+        rev = {fs_name(k): k for k in names}
+        try:
+            entries = list(os.scandir(lp))
+        except OSError:
+            return
+        for e in entries:
+            if eng.interrupt.is_set():
+                raise ScanAborted()
+            if skip_name(e.name):
+                continue
+            cname = rev.get(e.name, e.name)
+            p = posixpath.join(rp, cname)
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if cname not in names and not eng.sel.excluded(p) and dir_empty(e.path):
+                        self.new_dirs[p] = p                 # новая пустая папка: создать в облаке
+                        continue
+                    if eng.descend(p) and (deep or cname not in names):
+                        self._walk(p, rows, noup, new, mod, seen, deep)
+                elif e.is_file(follow_symlinks=False) and eng.wanted(p):
+                    self._file(p, e.path, rows, noup, new, mod, seen, node=names.get(cname))
+            except OSError as ex:
+                log.warning("выгрузка: %s: %s", p, ex)
+
+    def _walk_partial(self, d, noup, new, rows):
+        eng = self.eng
+        lp = eng.local_path(d) if d != "/" else eng.root
+        if not os.path.isdir(lp):
+            return
+        from .engine import fs_name
+        names = {posixpath.basename(n["path"]) for n in eng.db.children(d)}
+        rev = {fs_name(k): k for k in names}
+        try:
+            entries = list(os.scandir(lp))
+        except OSError:
+            return
+        for e in entries:
+            if skip_name(e.name):
+                continue
+            cname = rev.get(e.name, e.name)
+            p = posixpath.join(d, cname)
+            if eng.wanted(p) or eng.maybe_below(p) or eng.sel.excluded(p):
+                continue                                   # уже выбранное (обходится отдельно) или исключённое
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    # папка есть в облаке, но не выбрана: берём только то, чего там нет (проверка при выгрузке)
+                    known = cname in names or eng.api.meta(p) is not None
+                    self._walk_new(p, e.path, noup, new, rows, sel_path=None if known else p)
+                elif e.is_file(follow_symlinks=False):
+                    self._new_file(p, e.path, noup, new, rows, sel_path=p)
+            except OSError as ex:
+                log.warning("выгрузка: %s: %s", p, ex)
+
+    def make_empty_dirs(self):
+        """Новые пустые папки на NAS создаём в облаке (файлов для выгрузки в них нет, mkdir иначе не случился бы)."""
+        eng = self.eng
+        auto = set()
+        for p, sel in list(self.new_dirs.items()):
+            if p in self.made_dirs:
+                continue
+            try:
+                if eng.api.meta(p) is not None:
+                    self.made_dirs.add(p)                    # уже есть в облаке (не выбрана): не трогаем
+                    continue
+                eng.api.ensure_dirs(p, self.made_dirs)
+            except ApiError as e:
+                self.errors += 1
+                log.error("выгрузка: папка %s: %s", p, e)
+                if e.status in (401, 403):
+                    eng.fatal = str(e)
+                continue
+            log.info("папка создана в облаке: %s", p)
+            auto.add(sel or p)
+        if auto:
+            eng.sel.add_includes(auto)
+            eng.request_cycle()
+
+    def _walk_new(self, p, lp, noup, new, rows, sel_path):
+        empty = True
+        for e in os.scandir(lp):
+            if skip_name(e.name):
+                continue
+            q = posixpath.join(p, e.name)
+            if self.eng.sel.excluded(q):
+                continue
+            empty = False
+            if e.is_dir(follow_symlinks=False):
+                self._walk_new(q, e.path, noup, new, rows, sel_path)
+            elif e.is_file(follow_symlinks=False):
+                self._new_file(q, e.path, noup, new, rows, sel_path or q)
+        if empty:
+            self.new_dirs[p] = sel_path or p
+
+    def _new_file(self, p, lp, noup, new, rows, sel_path):
+        if p in self.eng.up_busy:                       # уже отправляется (например, «Загрузить файлы»): второй раз не берём
+            return
+        if p in rows:                                   # уже синхронизировался раньше (сняли выбор): разберётся очистка
+            return
+        st = os.stat(lp)
+        n = noup.get(p)
+        if n and n[0] == st.st_size and abs(n[1] - st.st_mtime) < 2:
+            return
+        new.append((p, lp, sel_path, True))
+
+    def _file(self, p, lp, rows, noup, new, mod, seen, node, check_node=False):
+        eng = self.eng
+        if check_node:
+            ns = eng.db.q("SELECT path,type,md5,size,modified FROM nodes WHERE path=?", (p,), fresh=False)
+            node = ns[0] if ns else None
+        seen.add(p)
+        if p in eng.up_busy:                                # файл сейчас отправляется в облако: вторую отправку не начинаем
+            return
+        st = os.stat(lp)
+        row = rows.get(p)
+        if node is None:
+            n = noup.get(p)
+            if n and n[0] == st.st_size and abs(n[1] - st.st_mtime) < 2:
+                return
+            new.append((p, lp, None, False))
+            return
+        if node["type"] != "file" or row is None:
+            return                                          # докачает reconcile
+        if st.st_size == row["size"] and row["mtime"] is not None and abs(st.st_mtime - row["mtime"]) < 2:
+            return
+        if p in eng.active:
+            return                                          # файл сейчас скачивается: это не правка на устройстве
+        fresh = eng.db.local_get(p)                         # скачивание могло обновить запись после начала обхода
+        if fresh is not None and (fresh["md5"] != row["md5"] or fresh["size"] != row["size"]
+                                  or fresh["mtime"] != row["mtime"]):
+            if st.st_size == fresh["size"] and fresh["mtime"] is not None and abs(st.st_mtime - fresh["mtime"]) < 2:
+                return
+            row = fresh
+        from .engine import parse_ts
+        if row["mtime"] is None and st.st_size == row["size"]:
+            ts = parse_ts(node["modified"])
+            if ts and abs(st.st_mtime - ts) < 2:
+                eng.db.local_set_mtime(p, st.st_mtime)
+                return
+        if st.st_size == row["size"] and md5_file(lp) == row["md5"]:
+            eng.db.local_set_mtime(p, st.st_mtime)          # только дата поменялась
+            return
+        mod.append((p, lp, node["md5"] == row["md5"], row["md5"], "mod"))
+
+    # ---------- выполнение ----------
+    def do_uploads(self, items):
+        eng = self.eng
+        if not items:
+            return
+        jobs = []
+        sel_of = {}
+        for it in items:
+            if len(it) == 4:
+                if it[2]:
+                    sel_of[it[0]] = it[2]
+                jobs.append((it[0], it[1], False, it[3]))
+                continue
+            if len(it) == 5:
+                p, lp, cloud_same, row_md5, _ = it
+                meta = eng.api.meta(p) if cloud_same else None
+                if cloud_same:
+                    # индекс облака мог устареть: перед перезаписью сверяем с живым облаком
+                    if meta is not None and meta.get("md5") != row_md5:
+                        cloud_same = False
+                if not cloud_same:
+                    if meta is None:
+                        meta = eng.api.meta(p)
+                    # изменён и там, и там: побеждает более новый, проигравший остаётся копией рядом
+                    if self.local_newer(lp, meta) and self.keep_cloud_copy(p, meta):
+                        jobs.append((p, lp, True, False))
+                        continue
+                if not cloud_same:                           # облако новее (или неясно): облако остаётся, наша версия рядом
+                    c = conflict_name(lp)
+                    os.replace(lp, c)
+                    eng.db.local_del(p)                      # reconcile скачает версию облака на старое место
+                    log.warning("конфликт: %s изменён и на устройстве, и в облаке; локальная версия сохранена как %s",
+                                p, os.path.basename(c))
+                    eng.ev("конфликт", p, "локальная версия: " + os.path.basename(c))
+                    cp = posixpath.join(posixpath.dirname(p), os.path.basename(c))
+                    jobs.append((cp, c, False, False))
+                    continue
+                jobs.append((p, lp, True, False))
+        eng.phase = "выгрузка"
+        autosel = set()
+        workers = max(1, int(eng.cfg["upload_workers"]))
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(self.upload_one, *j): j[0] for j in jobs}
+            for f in cf.as_completed(futs):
+                try:
+                    r = f.result()
+                    if isinstance(r, str):
+                        autosel.add(r)
+                    elif r and futs[f] in sel_of:
+                        autosel.add(sel_of[futs[f]])
+                except ApiError as e:
+                    self.errors += 1
+                    eng.errors += 1
+                    log.error("выгрузка: %s", e)
+                    if e.status in (401, 403):
+                        eng.fatal = str(e)
+                except Exception as e:
+                    self.errors += 1
+                    eng.errors += 1
+                    log.error("выгрузка: %s", e)
+        if autosel:                                          # выгруженное остаётся под наблюдением
+            eng.sel.add_includes(autosel)
+
+    @staticmethod
+    def local_newer(lp, meta):
+        """Файл на устройстве новее облачного (с запасом 2 с на округление дат)."""
+        from .engine import parse_ts
+        ts = parse_ts((meta or {}).get("modified"))
+        try:
+            return bool(ts) and os.stat(lp).st_mtime > ts + 2
+        except OSError:
+            return False
+
+    def keep_cloud_copy(self, p, meta):
+        """Перед перезаписью облачной версии оставляем её копией рядом (в облаке). True, если копия есть."""
+        eng = self.eng
+        d, n = posixpath.split(p)
+        stem, ext = posixpath.splitext(n)
+        day = datetime.date.today().isoformat()
+        for i in range(1, 6):
+            cp = posixpath.join(d, "%s (облако до замены %s%s)%s" % (stem, day, "" if i == 1 else " %d" % i, ext))
+            try:
+                eng.api.copy(p, cp)
+            except ApiError as e:
+                if e.status in (401, 403):
+                    raise
+                continue
+            log.warning("%s: на устройстве новее, чем в облаке; облачная версия сохранена как %s", p, posixpath.basename(cp))
+            eng.ev("конфликт: новее на устройстве", p, "облачная версия сохранена как " + posixpath.basename(cp))
+            return True
+        return False
+
+    def _drop_already_in_cloud(self, new):
+        """Новые на устройстве файлы, которые в облаке уже есть с тем же md5 (например, папку с фото скопировали
+        сюда руками, а время файлов не совпадает), не выгружаем и не считаем в лимите max_upload: берём под синхронизацию.
+        Облако читаем по папкам (один запрос на 1000 файлов), md5 считаем только у файлов с совпавшими именем и размером."""
+        eng = self.eng
+        from .engine import parse_ts
+        by_dir = {}
+        for item in new:
+            by_dir.setdefault(posixpath.dirname(item[0]) or "/", []).append(item)
+        keep, adopted = [], 0
+        incl, seen, read_b, t_log, total = [], 0, 0, time.time(), len(new)
+        for d, items in by_dir.items():
+            if len(incl) >= 2000:
+                eng.sel.add_includes(incl)               # пачками, а не по папке: запись в файл выбора дорогая
+                incl = []
+            if eng.interrupt.is_set():
+                keep += items
+                continue
+            try:
+                listing = eng.api.list_dir(d)
+            except ApiError as e:
+                if e.status in (401, 403):
+                    raise
+                listing = None
+            cloud = {}
+            for it in listing or []:
+                if it.get("type") == "file" and not it.get("_self") and it.get("md5"):
+                    cloud[it["name"]] = it
+            for item in items:
+                p, lp = item[0], item[1]
+                c = cloud.get(posixpath.basename(p))
+                if c is None or eng.interrupt.is_set():
+                    keep.append(item)
+                    continue
+                try:
+                    st = os.stat(lp)
+                    if st.st_size != (c.get("size") or 0):
+                        keep.append(item)
+                        continue
+                    ct = parse_ts(c.get("modified")) if c.get("modified") else None
+                    if eng.cfg.get("adopt_fast") and ct is not None and abs(st.st_mtime - ct) <= 2.0:
+                        same = True                      # размер и время совпали: без чтения (как adopt_fast при скачивании)
+                    else:
+                        same = self._md5(lp) == c["md5"]
+                    seen += 1
+                    read_b += st.st_size
+                    if time.time() - t_log >= 30:
+                        t_log = time.time()
+                        log.info("выгрузка: сверка с облаком: проверено %d из %d новых, принято %d, прочитано %.1f ГБ",
+                                 seen, total, adopted, read_b / 1e9)
+                    if not same:
+                        keep.append(item)
+                        continue
+                    eng.db.node_put_now((p, d, "file", c["md5"], c.get("size"), c.get("modified")))
+                    eng.db.local_put(p, c["md5"], st.st_size, st.st_mtime)
+                    incl.append(item[2] or p)
+                    adopted += 1
+                except OSError:
+                    keep.append(item)
+        if incl:
+            eng.sel.add_includes(incl)
+        if adopted:
+            try:
+                eng.compact_selection()
+            except Exception:
+                log.exception("сворачивание выбора")
+            log.info("выгрузка: %d файлов уже есть в облаке с тем же содержимым, беру под синхронизацию без выгрузки", adopted)
+            eng.ev("взяты под синхронизацию без выгрузки", "/", "%d файлов уже были в облаке" % adopted)
+        return keep
+
+    def _md5(self, lp):
+        """md5 с ограничением скорости чтения (adopt_hash_mbps, МБ/с); None, если остановили."""
+        mbps = float(self.eng.cfg.get("adopt_hash_mbps", 0) or 0)
+        if mbps <= 0:
+            return md5_file(lp)
+        h = hashlib.md5()
+        with open(lp, "rb") as f:
+            while True:
+                t0 = time.time()
+                b = f.read(1 << 20)
+                if not b:
+                    return h.hexdigest()
+                h.update(b)
+                if self.eng.interrupt.is_set():
+                    return None
+                need = len(b) / (mbps * 1048576.0) - (time.time() - t0)
+                if need > 0:
+                    time.sleep(need)
+
+    def _exists_in_cloud(self, p, lp, st, md5):
+        """Файл с таким именем уже есть в облаке (но не выбран).
+        Тот же файл: просто берём под синхронизацию. Другое содержимое: облачный остаётся, наш уходит рядом
+        как «конфликт NAS». Возвращает путь, который нужно добавить в выбор."""
+        eng = self.eng
+        meta = eng.api.meta(p)
+        if meta and meta.get("md5") == md5:
+            eng.db.node_put_now((p, posixpath.dirname(p) or "/", "file", md5, meta.get("size"), meta.get("modified")))
+            eng.db.local_put(p, md5, st.st_size, st.st_mtime)
+            log.info("файл уже есть в облаке и совпадает: беру под синхронизацию %s", p)
+            return p
+        c = conflict_name(lp)
+        os.replace(lp, c)
+        cp = posixpath.join(posixpath.dirname(p), os.path.basename(c))
+        log.warning("конфликт: %s на устройстве отличается от облачного; локальная версия сохранена как %s", p, os.path.basename(c))
+        res = self.upload_one(cp, c, False)
+        return cp if res else False
+
+    def upload_one(self, p, lp, overwrite, partial=False, claimed=False):
+        """claimed=True: вызывающий уже занял путь в eng.up_busy и сам его освободит («Загрузить файлы»)."""
+        eng = self.eng
+        if eng.interrupt.is_set():
+            return
+        with eng.stat_lock:
+            if not claimed:
+                if p in eng.up_busy:
+                    log.info("выгрузка %s: уже отправляется, пропускаю", p)
+                    return
+                eng.up_busy.add(p)
+        try:
+            return self._upload_one(p, lp, overwrite, partial)
+        finally:
+            if not claimed:
+                with eng.stat_lock:
+                    eng.up_busy.discard(p)
+
+    def _upload_one(self, p, lp, overwrite, partial=False):
+        eng = self.eng
+        st = os.stat(lp)
+        size = st.st_size
+        with eng.stat_lock:
+            eng.active[p] = {"size": size, "done": 0, "t": time.time(), "up": True}
+        try:
+            md5 = md5_file(lp)
+            eng.api.ensure_dirs(posixpath.dirname(p), self.made_dirs)
+            href = eng.api.upload_href(p, overwrite)
+            if href is None:
+                return self._exists_in_cloud(p, lp, st, md5)
+            act = eng.active.get(p)
+
+            def prog(n):
+                if act is not None:
+                    act["done"] = n
+            resumed = self._put_with_resume(p, lp, size, href, act, prog, md5)
+
+            def fetch_meta():
+                m = None
+                for _ in range(15):                          # Яндекс может принять файл асинхронно
+                    m = eng.api.meta(p)
+                    if m and m.get("md5"):
+                        break
+                    time.sleep(1)
+                return m
+            meta = fetch_meta()
+            if resumed and (not meta or meta.get("md5") != md5):
+                log.warning("докачка %s: md5 не сошёлся, отправляю заново", p)
+                if act is not None:
+                    act["done"] = 0
+                eng.api.put_file(eng.api.upload_href(p, True) or href, lp, size, progress=prog)
+                meta = fetch_meta()
+            if not meta or meta.get("md5") != md5:
+                raise RuntimeError("после выгрузки не сошёлся md5: " + p)
+            eng.db.node_put_now((p, posixpath.dirname(p) or "/", "file", meta["md5"], meta.get("size"), meta.get("modified")))
+            st2 = os.stat(lp)
+            if st2.st_size == size and st2.st_mtime == st.st_mtime:
+                from .engine import parse_ts
+                ts = parse_ts(meta.get("modified"))
+                if ts:
+                    os.utime(lp, (ts, ts))
+                eng.db.local_put(p, md5, size, os.stat(lp).st_mtime)
+            else:
+                eng.db.local_put(p, md5, size, None)         # менялся во время выгрузки: следующий проход перепроверит
+            eng.db.noup_del(p)
+            self.protect.discard(p)
+            with eng.stat_lock:
+                eng.up_files += 1
+                eng.up_bytes += size
+            log.info("выгружено: %s (%d байт)", p, size)
+            eng.ev("выгружен на Диск", p, "%d байт" % size)
+            self.pending_paths.discard(p)
+            self.pending_ver += 1
+            return True
+        finally:
+            with eng.stat_lock:
+                eng.active.pop(p, None)
+
+    def _in_cloud(self, p, md5, size, wait):
+        """Файл уже лежит в облаке с тем же md5 (Яндекс принимает большие файлы асинхронно, ответ может прийти с большой задержкой).
+        wait=True: ждём до 10 минут, пока он появится."""
+        eng = self.eng
+        end = time.time() + (600 if wait else 0)
+        while True:
+            try:
+                m = eng.api.meta(p)
+            except ApiError:
+                m = None
+            if m and m.get("md5") == md5 and (m.get("size") or 0) == size:
+                return True
+            if time.time() >= end or eng.interrupt.is_set():
+                return False
+            time.sleep(15)
+
+    def _put_with_resume(self, p, lp, size, href, act, prog, md5=None):
+        """Отправка файла: при обрыве крупного файла пробуем докачать (Content-Range), иначе заново.
+        Возвращает True, если файл дошёл докачкой."""
+        eng = self.eng
+        resume_at, resumed, refused = None, False, 0
+        for attempt in range(4):
+            try:
+                if resume_at is not None:
+                    log.info("докачка выгрузки %s: с байта %d из %d", p, resume_at, size)
+                    eng.api.put_resume(href, lp, size, resume_at, progress=prog)
+                    log.info("докачка выгрузки %s: принята", p)
+                    return True
+                eng.api.put_file(href, lp, size, progress=prog)
+                return resumed
+            except Cancelled:
+                raise
+            except ResumeRefused as e:
+                refused += 1
+                log.warning("докачка выгрузки %s: сервер ответил %s, заголовки %s, тело %r; смещение из ответа: %s",
+                            p, e.status, e.headers, e.body[:300], e.hint)
+                if e.hint is not None and refused == 1 and 0 <= e.hint < size and e.hint != resume_at:
+                    resume_at = e.hint
+                    continue
+                resume_at = None
+                href = eng.api.upload_href(p, True) or href
+                if act is not None:
+                    act["done"] = 0
+            except OSError as e:
+                if attempt == 3:
+                    raise
+                sent = act["done"] if act is not None else 0
+                log.warning("выгрузка %s: %s (попытка %d)", p, e, attempt + 1)
+                if md5 and self._in_cloud(p, md5, size, wait=sent >= size and "timed out" in str(e).lower()):
+                    log.info("выгрузка %s: файл уже в облаке (md5 совпал), отправлять заново не нужно", p)
+                    return resumed
+                time.sleep(2 ** attempt)
+                if (eng.cfg.get("upload_resume") and size >= RESUME_MIN and sent > RESUME_MARGIN and not refused):
+                    resume_at = max(0, (sent - RESUME_MARGIN) >> 20 << 20)     # ссылку не меняем: она ещё действует
+                else:
+                    resume_at = None
+                    href = eng.api.upload_href(p, True) or href
+        raise RuntimeError("не удалось выгрузить: " + p)
+
+    def do_deletes(self, paths):
+        eng = self.eng
+        for p in paths:
+            if eng.interrupt.is_set():
+                break
+            try:
+                eng.api.trash(p)
+            except ApiError as e:
+                self.errors += 1
+                eng.errors += 1
+                log.error("удаление в облаке %s: %s", p, e)
+                if e.status in (401, 403):
+                    eng.fatal = str(e)
+                break
+            eng.db.del_subtree(p)
+            eng.db.local_del(p)
+            self.gone_first.pop(p, None)
+            self.held.discard(p)
+            log.info("отправлено в корзину облака: %s", p)
+            eng.ev("удалён на устройстве → в корзину Диска", p)

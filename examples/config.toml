@@ -1,0 +1,26 @@
+# /volume1/Docker/ydsync/config/config.toml
+# Пути внутри контейнера. Менять нужно, только если поменял монтирование (-v) в docker run.
+token_file   = "/config/token"
+state_dir    = "/config"            # здесь лежат ydsync.db и selection.txt
+mirror_root  = "/data/mirror"       # сюда складывается копия
+archive_root = "/data/archive"      # сюда уходит то, что удалили в облаке
+
+# Пока идёт ресинк rclone, держи нагрузку скромной:
+rps_start    = 4.0                  # запросов в секунду на старте
+rps_max      = 6.0                  # потолок (у токена своё ограничение ~13/с, при 429 клиент сам тормозит)
+scan_workers = 4
+download_workers = 2
+
+poll_seconds    = 30                # как часто смотреть revision
+full_scan_hours = 24                # как часто полностью перечитывать выбранные папки
+hot_days        = 7                 # сколько дней папка с недавними изменениями читается каждый цикл
+
+# Облако удалило файл -> archive (в archive_root/дата/...), keep (оставить), delete (стереть)
+on_remote_delete = "archive"
+# Сняли выбор с папки -> delete (стереть), archive, keep
+on_unselect      = "delete"
+# Защита: больше стольких удалений за раз без `sync --force` не делаем
+max_delete       = 2000
+min_free_gb      = 20               # остановиться, если свободного места меньше
+adopt_existing   = true             # уже лежащие в зеркале файлы с совпавшим md5 принимать без повторной загрузки
+log_level        = "INFO"

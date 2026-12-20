@@ -1,0 +1,186 @@
+import argparse
+import logging
+import os
+import sys
+import time
+
+from . import config as cfgmod
+from .api import Api
+from .db import DB
+from .engine import Engine
+from .selection import Selection, norm
+
+
+def human(n):
+    n = float(n or 0)
+    for u in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1024 or u == "ТБ":
+            return "%.1f %s" % (n, u)
+        n /= 1024
+
+
+def build(args, need_api=True, dry=False):
+    cfg = cfgmod.load(args.config)
+    logging.basicConfig(level=getattr(logging, str(cfg["log_level"]).upper(), logging.INFO),
+                        format="%(asctime)s %(levelname)s %(message)s")
+    os.makedirs(cfg["state_dir"], exist_ok=True)
+    db = DB(os.path.join(cfg["state_dir"], "ydsync.db"))
+    sel = Selection(os.path.join(cfg["state_dir"], "selection.txt"))
+    api = Api(cfg) if need_api else None
+    return cfg, db, sel, Engine(cfg, db, api, sel, dry=dry)
+
+
+def auth_cmd(args):
+    import getpass
+    from .auth import AuthError, TokenStore
+    cfg = cfgmod.load(args.config)
+    os.makedirs(cfg["state_dir"], exist_ok=True)
+    st = TokenStore(cfg)
+    try:
+        def show_device(js):
+            print("Открой в браузере на любом устройстве: %s" % js.get("verification_url", "https://yandex.ru/device"))
+            print("и введи код: %s" % js["user_code"])
+            print("Жду подтверждения (до %d мин)…" % (int(js.get("expires_in", 300)) // 60))
+
+        if args.action == "app":
+            cid = os.environ.get("YDSYNC_CLIENT_ID") or input("ClientID приложения: ")
+            sec = os.environ.get("YDSYNC_CLIENT_SECRET") or getpass.getpass(
+                "Пароль приложения (не обязателен, Enter: пропустить; ввод не виден): ")
+            st.set_app(cid, sec)
+            print("Данные приложения сохранены. Дальше: auth login")
+        elif args.action == "login":
+            if not args.code and st.app()[1]:       # пароль приложения задан: вход по коду на странице Яндекса
+                try:
+                    st.login_blocking(show_device)
+                    print("Готово: вход выполнен. Демон подхватит токен сам.")
+                    return 0
+                except AuthError as e:
+                    if "ClientID" in str(e) and "нужен" in str(e):
+                        raise
+                    print("Вход по коду на странице Яндекса не получился (%s).\nПробую вход через ссылку и код подтверждения." % e)
+            url, verifier = st.pkce_start()
+            print("Открой в браузере на любом устройстве и подтверди доступ:\n%s" % url)
+            print("Яндекс покажет код подтверждения. Введи его здесь.")
+            st.pkce_finish(input("Код: "), verifier)
+            print("Готово: вход выполнен. Демон подхватит токен сам.")
+            return 0
+        elif args.action == "refresh":
+            ok, msg = st.refresh_report()
+            print(("Готово: " if ok else "Не вышло: ") + msg)
+            return 0 if ok else 1
+        elif args.action == "logout":
+            st.logout()
+            print("Токен удалён (если был файл token_file, он остался нетронутым).")
+        else:
+            i = st.info()
+            print("источник токена: %s; приложение задано: %s; обновление токена: %s" % (
+                {"oauth": "вход через OAuth", "token_file": "файл token_file", "none": "нет"}[i["source"]],
+                "да" if i["app_configured"] else "нет", "есть" if i["has_refresh"] else "нет"))
+            print("пароль приложения: %s (с ним вход идёт коротким кодом на ya.ru/device)" % (
+                "есть" if i["has_secret"] else ("отключён настройкой oauth_use_secret" if not st.use_secret else "нет")))
+            if i["expires_at"]:
+                print("токен действует до:", time.strftime("%Y-%m-%d %H:%M", time.localtime(i["expires_at"])))
+            if i["source"] != "none":
+                try:
+                    print("аккаунт:", Api(cfg)._get_json(cfg["api_base"].rstrip("/") + "?fields=user.login")["user"]["login"])
+                except Exception as e:
+                    print("аккаунт: не удалось проверить (%s)" % e)
+    except AuthError as e:
+        print("Ошибка:", e)
+        return 1
+    return 0
+
+
+def _stack_dump_on_signal():
+    """kill -USR1: стеки всех потоков в журнал (поиск зависаний и потока, грузящего процессор)."""
+    try:
+        import faulthandler
+        import signal
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    except Exception:
+        pass
+
+
+def main(argv=None):
+    _stack_dump_on_signal()
+    ap = argparse.ArgumentParser(prog="ydsync", description="Одностороннее зеркало Яндекс Диска")
+    ap.add_argument("--config", default=cfgmod.default_config_path())
+    from . import __version__
+    ap.add_argument("--version", action="version", version="ydsync " + __version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("daemon", help="работать постоянно")
+    p = sub.add_parser("sync", help="один проход: обход, загрузка, очистка")
+    p.add_argument("--full", action="store_true", help="полный обход выбранных папок")
+    p.add_argument("--dry-run", action="store_true", help="ничего не качать и не удалять")
+    p.add_argument("--force", action="store_true", help="разрешить удаление больше max_delete")
+    sub.add_parser("status", help="сводка")
+    pa = sub.add_parser("auth", help="вход в Яндекс (OAuth своего приложения)")
+    pa.add_argument("--code", action="store_true",
+                    help="login: вход через ссылку и код подтверждения, который вводится в консоли (запасной вариант)")
+    pa.add_argument("action", choices=["app", "login", "status", "logout", "refresh"],
+                    help="app: задать ClientID и пароль приложения; login: войти; status; logout; refresh: проверить обновление токена")
+    sub.add_parser("rules", help="показать правила выбора и закрепления")
+    for name, text in (("include", "синхронизировать папку или файл"),
+                       ("exclude", "исключить папку или файл"),
+                       ("forget", "убрать правило для пути"),
+                       ("get", "принудительно скачать и закрепить"),
+                       ("unget", "снять закрепление")):
+        s = sub.add_parser(name, help=text)
+        s.add_argument("path")
+    args = ap.parse_args(argv)
+
+    if args.cmd in ("rules", "include", "exclude", "forget", "unget", "status"):
+        cfg, db, sel, eng = build(args, need_api=False)
+        if args.cmd == "include":
+            sel.set_rule(args.path, True)
+        elif args.cmd == "exclude":
+            sel.set_rule(args.path, False)
+        elif args.cmd == "forget":
+            sel.forget(args.path)
+        elif args.cmd == "unget":
+            db.pin_del(norm(args.path))
+        elif args.cmd == "status":
+            for k, v in eng.status().items():
+                print("%-26s %s" % (k, human(v) if "байт" in k else v))
+            return 0
+        print("правила:")
+        for rp, inc in sel.rules:
+            print("  %s %s" % ("+" if inc else "-", rp))
+        print("закреплено:", db.pins())
+        return 0
+
+    if args.cmd == "auth":
+        return auth_cmd(args)
+
+    dry = bool(getattr(args, "dry_run", False))
+    cfg, db, sel, eng = build(args, dry=dry)
+    if args.cmd == "get":
+        db.pin_add(norm(args.path))
+        eng.reload_pins()
+        ok = eng.cycle(full=False)
+        return 0 if ok else 1
+    if args.cmd == "sync":
+        ok = eng.cycle(full=args.full, force=args.force)
+        if dry:
+            print("к загрузке: %d файлов, %s" % (eng.pending_files, human(eng.pending_bytes)))
+        return 0 if ok else 1
+    if args.cmd == "daemon":
+        try:                                    # диагностика: docker kill -s USR1 ydsync -> стеки всех потоков в лог
+            import faulthandler
+            import signal
+            faulthandler.register(signal.SIGUSR1, all_threads=True)
+        except (ImportError, AttributeError, ValueError, OSError):
+            pass
+        if cfg["web_enabled"]:
+            from . import web
+            try:
+                web.start(cfg, eng, db, eng.sel, eng.api)
+            except OSError as e:
+                logging.getLogger("ydsync").error("веб-интерфейс не запущен (%s:%s): %s",
+                                                  cfg["web_host"], cfg["web_port"], e)
+        eng.daemon()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

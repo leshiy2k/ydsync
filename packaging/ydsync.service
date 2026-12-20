@@ -1,0 +1,11 @@
+[Unit]
+Description=ydsync: зеркало Яндекс Диска (служба пользователя)
+
+[Service]
+Environment=PYTHONPATH=/usr/lib/ydsync PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m ydsync daemon
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=default.target

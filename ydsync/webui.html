@@ -1,0 +1,1225 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ydsync</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#6b7686;--line:#e3e7ee;--acc:#2b6cff;--ok:#1a9b55;--warn:#c77700;--bad:#d03a3a}
+@media(prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d222a;--fg:#e6e9ef;--mut:#8f9bb0;--line:#2c333f;--acc:#6b9bff;--ok:#43c581;--warn:#e0a03a;--bad:#ef6b6b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 14px}
+.top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:650}
+.chip{font-size:13px;color:var(--mut)}
+.chip b{color:var(--fg);font-weight:600}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;background:var(--acc);width:0}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.sp{flex:1}
+nav.tabs{display:flex;gap:4px;padding:6px 14px 0;position:sticky;top:var(--hh,0px);z-index:4;background:var(--bg);border-bottom:1px solid var(--line)}
+nav.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 10px;color:var(--mut)}
+nav.tabs button.on{color:var(--fg);border-color:var(--acc)}
+main{padding:8px 14px 60px;max-width:1500px;margin:0 auto}
+.banner{margin:8px 0;padding:9px 12px;border-radius:8px;border:1px solid var(--warn);color:var(--warn);background:var(--card);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.banner.bad{border-color:var(--bad);color:var(--bad)}
+.crumbs{margin:6px 0 8px;display:flex;flex-wrap:wrap;gap:2px;align-items:center;color:var(--mut)}
+.crumbs a{color:var(--acc);cursor:pointer;padding:2px 4px;border-radius:5px}
+.crumbs a:hover{background:var(--line)}
+.list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.acts{display:flex;gap:4px}
+.ctx{position:fixed;z-index:50;min-width:240px;background:var(--bg,#fff);color:inherit;border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:4px 0}
+.ctx div{padding:7px 16px;cursor:pointer;white-space:nowrap}
+.ctx div:hover{background:rgba(120,120,120,.18)}
+.ctx hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.ctx .dis{opacity:.45;cursor:default}
+.st{display:inline-block;width:1.5em;text-align:center;cursor:default}
+.st.part{color:#1a9a3a;font-weight:700;background:#e4e8ee;border-radius:4px;line-height:1.25em;width:1.25em;margin:0 .125em}
+.row.cut{opacity:.5}
+.tools{display:flex;gap:8px;margin:0 0 8px}
+.markbar{display:flex;gap:10px;align-items:center;padding:8px 12px;margin-bottom:8px;border:1px solid var(--line);border-radius:8px;position:sticky;top:0;background:var(--bg,#fff);z-index:2}
+.markbar span{flex:1}
+.mk{width:17px!important;height:17px!important}
+.row{display:grid;grid-template-columns:22px 30px 1fr auto;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row input[type=checkbox]{width:19px;height:19px;accent-color:var(--acc);cursor:pointer}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.name a{cursor:pointer;font-weight:550}
+.name a:hover{color:var(--acc)}
+.meta{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta .ok{color:var(--ok)}.meta .wait{color:var(--warn)}
+.pin{opacity:.35;border:0;background:none;font-size:17px;padding:2px 6px}
+.pin.on{opacity:1}
+.empty{padding:18px;text-align:center;color:var(--mut)}
+pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;max-height:70vh;white-space:pre-wrap;word-break:break-all}
+.dl{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:5px 0;border-top:1px solid var(--line);font-size:12.5px}
+.dl .p{word-break:break-all}.dl .m{color:var(--mut);white-space:nowrap}.dl .bar{grid-column:1/3;margin:2px 0 0;height:4px}
+#actlist{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:2px 10px;margin-top:6px;max-height:40vh;overflow:auto}
+.act{font-size:12.5px;color:var(--mut);margin-top:6px}
+.err{color:var(--bad)}
+#jobs{position:fixed;bottom:10px;left:10px;right:10px;max-width:560px;margin:0 auto;z-index:9;display:flex;flex-direction:column;gap:6px}
+.job{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;box-shadow:0 2px 10px #0003}
+.job .bar{margin:6px 0}.job .r{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.job a.btn{border:1px solid var(--acc);color:var(--acc);border-radius:8px;padding:4px 10px;text-decoration:none}
+.fld{padding:8px 0;border-bottom:1px solid var(--line)}.fld:last-child{border:0}
+.fld label{display:block;font-weight:550}.fld input,.fld select{width:100%;margin-top:4px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg)}
+.fld small{display:block;color:var(--mut);margin-top:3px}.fld small.lock{color:var(--warn)}
+.xtool{position:sticky;top:var(--th,0px);z-index:3;box-shadow:0 8px 0 0 var(--bg);display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 8px;padding:6px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.xtool button{padding:5px 9px}.xtool button:disabled{opacity:.4;cursor:default;border-color:var(--line)}
+.xtool .sepv{width:1px;height:22px;background:var(--line);margin:0 4px}
+.xtool input{font:inherit;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);width:200px}
+.xsplit{display:flex;gap:10px;align-items:flex-start}
+.treepane{width:280px;flex:none;position:sticky;top:var(--tt,96px);max-height:calc(100vh - var(--tt,96px) - 12px);overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 0;font-size:14px}
+.xright{flex:1;min-width:0}
+.tn{display:flex;align-items:center;gap:2px;padding:3px 8px 3px 4px;cursor:pointer;white-space:nowrap;overflow:hidden}
+.tn:hover{background:rgba(120,120,120,.15)}
+.tn.sel{background:rgba(43,108,255,.2);font-weight:600}
+.tn.dropt,.xr.dropt{outline:2px dashed var(--acc);outline-offset:-2px}
+.tn .ar{width:18px;text-align:center;flex:none;opacity:.7}
+.tn .nm{overflow:hidden;text-overflow:ellipsis}
+.xhead,.xr{display:grid;grid-template-columns:minmax(0,1fr) var(--c1,100px) var(--c2,150px) var(--c3,140px);align-items:center}
+.xhead{position:sticky;top:var(--tt,0px);z-index:2;background:var(--card);border:1px solid var(--line);border-bottom:0;border-radius:10px 10px 0 0;font-size:13px;color:var(--mut);user-select:none}
+.xhead div{padding:6px 10px;cursor:pointer;border-right:1px solid var(--line);position:relative;overflow:hidden;white-space:nowrap}.xrs{position:absolute;left:0;top:0;bottom:0;width:7px;cursor:col-resize}.xrs:hover,.xrs.on{background:rgba(43,108,255,.35)}.xhead div:last-child{border:0}
+.xhead div:hover{color:var(--fg)}.xhead .r,.xr .r{text-align:right}
+.xlist{background:var(--card);border:1px solid var(--line);min-height:120px;outline:0}
+.xr{padding:0;cursor:default;user-select:none;border-bottom:1px solid transparent}
+.xr:hover{background:rgba(120,120,120,.1)}
+.xr.xs{background:rgba(43,108,255,.2)}
+.xr.cut{opacity:.5}
+.xn{display:flex;align-items:center;gap:2px;padding:5px 10px;min-width:0;white-space:nowrap}
+.xn .nm{overflow:hidden;text-overflow:ellipsis}
+.xc{padding:5px 10px;font-size:13px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xstatus{background:var(--card);border:1px solid var(--line);border-top:0;border-radius:0 0 10px 10px;padding:5px 12px;font-size:13px;color:var(--mut)}
+.hrow{display:grid;grid-template-columns:140px 190px minmax(0,1fr);gap:8px;padding:4px 2px;border-top:1px solid var(--line);font-size:13px}
+.hrow .t{color:var(--mut)}.hrow .p{word-break:break-all}
+.trow{display:grid;grid-template-columns:28px minmax(0,1fr) minmax(0,1.2fr) 100px 140px;align-items:center;border-bottom:1px solid var(--line);padding:3px 6px;font-size:14px}
+.xr .fld2{color:var(--mut);font-size:12px;margin-left:8px;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:820px){.xsplit{flex-direction:column}.treepane{width:auto;position:static;max-height:220px;align-self:stretch}.xhead,.xr{grid-template-columns:minmax(0,1fr) 90px}.xhead div:nth-child(n+3),.xr .xc:nth-child(n+3){display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>ydsync <small id="ver" class="chip" style="font-weight:400"></small></h1>
+    <span class="chip" id="phase"></span>
+    <span class="chip" id="speed"></span>
+    <span class="sp"></span>
+    <button id="rescan" title="Полный обход выбранных папок прямо сейчас">Обновить сейчас</button>
+  </div>
+  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a></div>
+  <div id="failpanel" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--bd,#8884);border-radius:6px;padding:6px;margin:4px 0"></div>
+  <div class="top" style="margin-top:2px"><span class="chip" id="scaninfo" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
+  <div class="bar"><i id="barfill"></i></div>
+  <div class="act"><a id="actlink" style="cursor:pointer;color:var(--acc)"></a></div>
+  <div id="actlist" style="display:none"></div>
+</header>
+<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
+<main>
+  <div id="banners"></div>
+  <section id="tab-tree">
+    <div class="xtool">
+      <button id="bBack" title="Назад (Alt+←)">←</button><button id="bFwd" title="Вперёд (Alt+→)">→</button><button id="bUp" title="Вверх (Backspace)">↑</button>
+      <span class="sepv"></span>
+      <button id="tbLink">🔗 Скопировать ссылку</button>
+      <button id="tbSync">💾 Сохранить на устройстве</button>
+      <button id="tbDl">⬇ Скачать</button>
+      <button id="tbNew">📁＋ Папка</button>
+      <button id="tbReread" title="Заново прочитать эту папку в облаке и сразу сверить с файлами на диске (принять уже лежащие, докачать недостающие выбранные)">🔄 Перечитать</button>
+      <button id="tbUp" title="Загрузить файлы с этого компьютера в открытую папку">⬆ Загрузить файлы</button>
+      <input type="file" id="upfile" multiple style="display:none">
+      <button id="tbPaste" style="display:none">📋 Вставить</button>
+      <button id="tbDel">🗑 Удалить</button>
+      <button id="tbHist">🕘 История изменений</button>
+      <span class="sp"></span>
+      <input id="q" type="search" placeholder="Поиск (Enter — по всему диску)" autocomplete="off">
+      <button id="tbSearch" title="Искать по всему диску">🔍</button>
+    </div>
+    <div class="xsplit">
+      <aside class="treepane" id="tree"></aside>
+      <div class="xright">
+        <div class="crumbs" id="crumbs"></div>
+        <div class="banner" id="snote" style="display:none"></div>
+        <div class="xhead" id="xhead"></div>
+        <div class="xlist" id="list" tabindex="0"></div>
+        <div class="xstatus" id="xstatus"></div>
+      </div>
+    </div>
+    <p class="chip">Значки: ☁️ только в облаке · ⬇️ качается · ⏳ выбрано, скачано не полностью · ❌ не скачивается (повтор раз в сутки) · ✅ скачано · ⬆ только на устройстве.
+      Правая кнопка — меню. Ctrl/Shift — несколько строк. F2, Delete, Ctrl+C/X/V, Backspace. Перетаскивание на папку — переместить (с Ctrl — копировать).</p>
+  </section>
+  <section id="tab-acc" style="display:none"><div class="list" style="padding:10px 14px">
+    <p id="accstate" style="margin:0 0 8px;font-weight:550"></p>
+    <div id="accflow"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0"><button class="pri" id="accin">Войти</button><button id="accout">Выйти</button></div>
+    <div class="fld"><label>ClientID своего приложения</label><input id="cid" autocomplete="off"></div>
+    <div class="fld"><label>Пароль приложения (Client secret), не обязателен</label><input id="csec" type="password" autocomplete="off" placeholder="не обязателен; не показывается"></div>
+    <button id="accapp">Сохранить данные приложения</button>
+    <small class="chip" style="display:block;margin-top:10px">Приложение регистрируется один раз на https://oauth.yandex.ru/client/new (платформа «Веб-сервисы», права Яндекс.Диска на чтение), Callback URI: https://oauth.yandex.ru/verification_code.
+    Вход по коду: нажми «Войти», открой ссылку на любом устройстве и введи показанный код. Токен лежит только на этой машине.</small>
+  </div></section>
+  <section id="tab-set" style="display:none"><div id="setbox" class="list" style="padding:6px 12px"></div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="pri" id="setsave">Сохранить</button><button id="setrestart">Перезапустить демон</button></div>
+    <p class="chip" id="setmsg"></p></section>
+  <section id="tab-empty" style="display:none"><div style="padding:8px 12px">
+    <p class="meta">Ищу папки, в которых нет файлов ни в облаке, ни на устройстве (среди выбранных и уже прочитанных). Удалённые папки уходят в корзину Диска и исчезают с устройства.</p>
+    <button id="emptyscan">Найти пустые папки</button> <button id="emptydel" disabled>Удалить выбранные</button>
+    <span class="meta" id="emptymsg"></span>
+    <div id="emptylist" class="list" style="margin-top:8px"></div></div></section>
+  <section id="tab-trash" style="display:none"><div style="padding:8px 0">
+    <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
+    <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
+    <div class="xtool" style="margin-top:6px"><button id="trImpScan">Посчитать, что не сохранено в архиве</button><button id="trImpGo" disabled>Сохранить недостающее в архив</button><button id="trImpStop" disabled>Остановить</button></div>
+    <p class="meta" id="trimp"></p>
+    <div id="trlist" class="xlist"></div></div></section>
+  <section id="tab-arch" style="display:none"><div style="padding:8px 0">
+    <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
+    <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arReload">Обновить</button><span class="meta" id="armsg"></span></div>
+    <div class="xsplit">
+      <aside class="treepane" id="artree"></aside>
+      <div class="xright">
+        <div class="crumbs" id="arcrumbs"></div>
+        <div id="arlist" class="xlist"></div>
+        <div class="xstatus" id="arstatus"></div>
+      </div>
+    </div></div></section>
+  <section id="tab-log" style="display:none"><pre class="log" id="logbox"></pre></section>
+</main>
+<div id="histbox" style="display:none;position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.45)">
+  <div style="position:absolute;left:50%;top:6vh;transform:translateX(-50%);width:min(900px,96vw);max-height:86vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px">
+    <div style="display:flex;gap:10px;align-items:center"><b id="histtitle" style="flex:1"></b><button id="histclose">Закрыть</button></div>
+    <p class="meta" style="margin:6px 0">Журнал ведёт сама программа: что она скачала, выгрузила, убрала или переместила. Историю версий файла Яндекс через открытый API не отдаёт.</p>
+    <div id="histlist"></div></div></div>
+<div id="fsbox" style="display:none;position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.45)">
+  <div style="position:absolute;left:50%;top:6vh;transform:translateX(-50%);width:min(640px,96vw);max-height:86vh;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px">
+    <b id="fstitle">Выбор папки</b>
+    <div style="display:flex;gap:6px;margin:8px 0">
+      <button id="fsup" title="Вверх">↑</button><button id="fshome" title="Домашняя папка">🏠</button>
+      <input id="fspath" style="flex:1" spellcheck="false"><button id="fsgo">Перейти</button><button id="fsnew">+ Папка</button></div>
+    <div id="fslist" class="xlist" style="flex:1;overflow:auto;min-height:200px;max-height:48vh"></div>
+    <label id="fsinlab" style="margin:8px 0 2px;display:none"><input type="checkbox" id="fsin"> Создать YandexDisk внутри</label>
+    <div class="meta" id="fsres" style="margin:4px 0"></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end"><button id="fsok">Выбрать</button><button id="fscancel">Отмена</button></div>
+  </div></div>
+<div id="jobs"></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let cur = "/", treeJson = "", busy = false, tab = "tree", actOpen = false, failOpen = false;
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const k in (attrs || {})) {
+    if (k === "on") for (const ev in attrs.on) e.addEventListener(ev, attrs.on[ev]);
+    else if (k === "text") e.textContent = attrs[k];
+    else if (k in e && k !== "class") e[k] = attrs[k];
+    else e.setAttribute(k, attrs[k]);
+  }
+  for (const c of kids) if (c != null) e.append(c);
+  return e;
+}
+function etaTxt(sec) {
+  sec = Math.round(sec);
+  if (sec < 90) return sec + " с";
+  if (sec < 5400) return Math.round(sec / 60) + " мин";
+  return (sec / 3600).toFixed(1) + " ч";
+}
+function fmt(n) {
+  n = +n || 0;
+  const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let i = 0;
+  while (n >= 1024 && i < 4) { n /= 1024; i++; }
+  return (i < 2 ? n.toFixed(0) : n.toFixed(1)) + " " + u[i];
+}
+async function api(path, body) {
+  const opt = body === undefined ? {} : {
+    method: "POST", headers: {"X-YD": "1", "Content-Type": "application/json"}, body: JSON.stringify(body)
+  };
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+// ---------- статус ----------
+async function refreshStatus() {
+  let s;
+  try { s = await api("/api/status"); } catch (e) { $("phase").textContent = "нет связи с демоном"; return; }
+  $("ver").textContent = s.version ? "v" + s.version : "";
+  // страница, открытая до обновления, содержит старый скрипт: после перезапуска демона на новой версии перечитываем её сами
+  if (s.version) {
+    if (!window.pageVer) window.pageVer = s.version;
+    else if (window.pageVer !== s.version) { location.reload(); return; }
+  }
+  $("phase").innerHTML = ""; $("phase").append("Состояние: ", h("b", {text: s.phase}), s.trash_busy ? " · читаю корзину в фоне" : "");
+  $("speed").textContent = s.speed_bps > 1 ? fmt(s.speed_bps) + "/с · " + s.files_per_s.toFixed(1) + " файлов/с · лимит " + s.limit_rps + " запр/с" : "";
+  $("scaninfo").textContent = (s.phase || "").startsWith("обход") && s.scan_dirs && s.scan_dirs.length
+    ? "Читаю: " + s.scan_dirs[0] + (s.scan_dirs.length > 1 ? " (+" + (s.scan_dirs.length - 1) + " параллельно)" : "") + " · прочитано папок: " + s.dirs_done : "";
+  const qn = s.queue || {files: 0, bytes: 0};
+  $("queueinfo").textContent = qn.files ? "В очереди на скачивание: " + qn.files + " файлов · " + fmt(qn.bytes) : "";
+  const t = s.totals;
+  if (t) {
+    const pct = t.sel_bytes ? Math.min(100, t.done_bytes * 100 / t.sel_bytes) : 100;
+    $("barfill").style.width = pct + "%";
+    $("totals").textContent = "Скачано " + t.done_files + " из " + t.sel_files + " файлов · " + fmt(t.done_bytes) + " из " + fmt(t.sel_bytes) + " (" + pct.toFixed(1) + "%)" +
+      (qn.files ? " · в очереди " + qn.files : "");
+    $("failink").style.display = s.failed ? "" : "none";
+    $("failink").textContent = (failOpen ? "▾ " : "▸ ") + "не скачивается: " + s.failed;
+    if (!s.failed && failOpen) { failOpen = false; $("failpanel").style.display = "none"; }
+  } else $("totals").textContent = "считаю итоги…";
+  $("actlink").textContent = s.active_n ? (actOpen ? "▾" : "▸") + " Сейчас передаётся файлов: " + s.active_n : "";
+  const L = $("actlist"); L.style.display = s.active_n && actOpen ? "" : "none";
+  if (actOpen) {
+    L.innerHTML = "";
+    for (const a of s.active) {
+      const pct = a.size ? Math.min(100, a.done * 100 / a.size) : 0;
+      L.append(h("div", {class: "dl"}, h("span", {class: "p", text: (a.up ? "↑ " : "") + a.path}), h("span", {class: "m", text: fmt(a.done) + " / " + fmt(a.size) + (a.speed > 0 ? " · " + fmt(a.speed) + "/с" + (a.size > a.done ? " · ~" + etaTxt((a.size - a.done) / a.speed) : "") : "")}),
+        h("div", {class: "bar"}, h("i", {style: "width:" + pct + "%"}))));
+    }
+    if (s.active_n > s.active.length) L.append(h("div", {class: "dl"}, h("span", {class: "m", text: "…и ещё " + (s.active_n - s.active.length)})));
+  }
+  const b = $("banners"); b.innerHTML = "";
+  if (s.disk_version && s.version && s.disk_version !== s.version) b.append(h("div", {class: "banner"},
+    "Установлена версия " + s.disk_version + ", работает " + s.version + ". ",
+    h("button", {class: "pri", text: "Перезапустить", on: {click: async () => {
+      try { await api("/api/restart", {}); } catch (x) {}
+      $("phase").textContent = "перезапуск…"; setTimeout(() => location.reload(), 4000);
+    }}})));
+  const u = s.upload || {};
+  if (u.blocked_upload) b.append(h("div", {class: "banner"},
+    "К выгрузке в облако " + u.blocked_upload + " файлов — больше лимита безопасности (max_upload). ",
+    h("button", {text: "Выгрузить", on: {click: async () => { await api("/api/up_confirm", {what: "upload"}); refreshStatus(); }}})));
+  if (u.blocked_delete) b.append(h("div", {class: "banner"},
+    "На устройстве пропало " + u.blocked_delete + " файлов, удалить их в облаке (корзина)? Больше лимита max_upload_delete. ",
+    h("button", {text: "Удалить в облаке", on: {click: async () => { if (confirm("Отправить " + u.blocked_delete + " файлов в корзину Диска?")) { await api("/api/up_confirm", {what: "delete"}); refreshStatus(); } }}}), " ",
+    h("button", {text: "Восстановить на устройстве", on: {click: async () => { await api("/api/up_confirm", {what: "restore"}); refreshStatus(); }}})));
+  if (s.archive_alert) b.append(h("div", {class: "banner"},
+    "За сутки в архив ушло " + s.archive_alert.n + " файлов (порог " + s.archive_alert.limit + "). Если это неожиданно, проверь журнал и верни файлы из архива" +
+    (s.archive_alert.keep_days ? ": архив хранится " + s.archive_alert.keep_days + " дн., потом очистится. " : ". "),
+    h("button", {text: "Понятно", on: {click: async () => { await api("/api/archive_ack", {}); refreshStatus(); }}})));
+  if (s.held_remote) b.append(h("div", {class: "banner"},
+    "В облаке удалено " + s.held_remote + " файлов — больше лимита max_delete. Они оставлены на устройстве. ",
+    h("button", {text: "Удалить с устройства", on: {click: async () => { if (confirm("Удалить " + s.held_remote + " файлов с устройства? Они уже удалены в облаке.")) { await api("/api/held_remote", {delete: true}); refreshStatus(); } }}}), " ",
+    h("button", {text: "Оставить", on: {click: async () => { await api("/api/held_remote", {delete: false}); refreshStatus(); }}})));
+  if (s.blocked_delete) b.append(h("div", {class: "banner"},
+    "К удалению с устройства " + s.blocked_delete + " файлов — это больше лимита безопасности (max_delete).",
+    h("button", {class: "pri", text: "Подтвердить удаление", on: {click: async () => {
+      if (confirm("Удалить " + s.blocked_delete + " файлов с устройства? В облаке они останутся.")) { await api("/api/confirm_delete", {}); refreshStatus(); }
+    }}})));
+  if (s.failed) b.append(h("div", {class: "banner bad", style: "cursor:pointer",
+    title: "Открыть список файлов, которые не скачиваются",
+    text: "❌ Не скачивается файлов: " + s.failed + " — нажми, чтобы увидеть список (повтор раз в сутки)",
+    on: {click: () => { failOpen = true; $("failpanel").style.display = ""; loadFailed(); $("failpanel").scrollIntoView({block: "nearest"}); refreshStatus(); }}}));
+  for (const t of (s.prio || [])) if (!(t.mode === "reread" && t.state === "готово")) b.append(h("div", {class: "banner", text: (t.mode === "reread" ? "🔄 Перечитываю: " : "⬇ Вне очереди: ") + t.path + " — " + t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "")}));
+  if (s.move && s.move.state === "running") b.append(h("div", {class: "banner", text: "Перенос папки зеркала в " + s.move.to + ": " + (s.move.mode === "rename" ? "переименование…" : fmt(s.move.done) + " из " + fmt(s.move.total))}));
+  if (s.move && s.move.state === "done") { b.append(h("div", {class: "banner", text: "Перенос завершён, демон перезапускается…"})); setTimeout(() => location.reload(), 6000); }
+  if (s.move && s.move.state === "error") b.append(h("div", {class: "banner bad", text: "Перенос не удался: " + s.move.msg}));
+  if (s.no_login) b.append(h("div", {class: "banner", text: "Нет входа в Яндекс: открой вкладку «Аккаунт» и нажми «Войти»."}));
+  if (s.fatal) b.append(h("div", {class: "banner bad", text: "Остановлено: " + s.fatal}));
+  const ea = s.errors_api;
+  if (ea["5xx"] + ea.net > 50) b.append(h("div", {class: "banner", text: "Много сетевых ошибок: сеть " + ea.net + ", 5xx " + ea["5xx"] + ". Смотри журнал."}));
+}
+
+// ---------- проводник: дерево слева, таблица справа ----------
+const kids = {}, openSet = new Set(["/"]), hist = [], hp = {i: -1};
+let rawItems = [], items = [], sel = new Set(), lastIdx = -1, clip = null, dragPaths = [];
+let sortKey = "name", sortDir = 1, filterText = "", again = false, searchQ = "";
+
+function parents(p) { const out = ["/"]; let acc = ""; for (const x of p.split("/").filter(Boolean)) { acc += "/" + x; out.push(acc); } return out; }
+function parentOf(p) { const i = p.lastIndexOf("/"); return i <= 0 ? "/" : p.slice(0, i); }
+function typeOf(e) { if (e.type === "dir") return "Папка"; const m = /\.([^.\/]+)$/.exec(e.name); return m ? m[1].toUpperCase() + "-файл" : "Файл"; }
+function fmtDate(s) {
+  if (!s) return ""; const d = new Date(s); if (isNaN(d)) return "";
+  const z = n => String(n).padStart(2, "0");
+  return z(d.getDate()) + "." + z(d.getMonth() + 1) + "." + d.getFullYear() + " " + z(d.getHours()) + ":" + z(d.getMinutes());
+}
+function crumbs() {
+  const c = $("crumbs"); c.innerHTML = "";
+  c.append(h("a", {text: "Яндекс.Диск", on: {click: () => go("/")}}));
+  let acc = "";
+  for (const part of cur.split("/").filter(Boolean)) {
+    acc += "/" + part; const p = acc;
+    c.append(" › ", h("a", {text: part, on: {click: () => go(p)}}));
+  }
+  if (searchQ) c.append(" › ", h("b", {text: "Поиск: «" + searchQ + "»"}), " ", h("a", {text: "✕ закрыть", on: {click: () => go(cur, false)}}));
+}
+function stIcon(e) {
+  if (e.local_only) return ["⬆", "Только на устройстве, ждёт выгрузки в облако"];
+  if (e.downloading) return ["⬇️", "Сейчас скачивается"];
+  if (e.fail) return ["❌", "Не скачивается (попыток: " + e.fail.n + "): " + (e.fail.err || "ошибка") + (e.fail.dead ? ". Следующая попытка " + new Date(e.fail.next * 1000).toLocaleString() + ", или ПКМ → «Повторить скачивание»" : ". Повторю " + new Date(e.fail.next * 1000).toLocaleTimeString())];
+  const pu = e.pend_up || 0;
+  if (e.type === "dir") {
+    const inUse = e.selected || e.partial || e.pinned;
+    const un = e.unscanned || 0;
+    const left = e.wanted_left !== undefined ? e.wanted_left : !e.scanned ? 0 : Math.max(0, (e.files || 0) - (e.local_files || 0));
+    const known = e.scanned || e.wanted_left !== undefined;
+    const fl = e.failed || 0;
+    if (inUse && fl > 0 && known && un === 0 && left <= fl) return ["❌", "Не скачивается файлов: " + fl + ". Повтор раз в сутки, или ПКМ → «Повторить скачивание»"];
+    const pd = inUse && (!known || un > 0 || left > 0);
+    if (pd) return ["⏳", "Ждёт скачивания" + (left ? ": файлов " + left : "") + (un ? ", папок не прочитано " + un : "") + (pu ? "; на выгрузку: " + pu : "")];
+    if (pu) return ["⬆", "Ждёт выгрузки в облако: " + pu];
+    if (!inUse) return ["☁️", "Только в облаке"];
+    if (e.scanned && e.files === 0) return ["✅", "Синхронизируется (пустая)"];
+    if (e.partial) return ["✔", "Синхронизировано частично: всё выбранное скачано (файлов: " + (e.wanted_files || 0) + (e.scanned ? " из " + e.files : "") + ")", "part"];
+    return ["✅", "Синхронизировано полностью"];
+  }
+  if (pu) return ["⬆", "Изменён или новый на устройстве, ждёт выгрузки"];
+  if (e.downloaded) return ["✅", "Скачан"];
+  return e.selected || e.pinned ? ["⏳", "Выбран, ещё не скачан"] : ["☁️", "Только в облаке"];
+}
+function tip(e) {
+  if (e.local_only) return e.empty ? "Пустая папка (только на устройстве)" : "Только на устройстве, ожидает выгрузки в облако";
+  if (e.type === "dir" && e.scanned && e.files === 0) return "Пустая папка";
+  if (e.type === "dir" && e.scanned) return e.files + " файлов, " + fmt(e.bytes) + (e.selected || e.pinned || e.partial ? " · скачано " + e.local_files + " (" + fmt(e.local_bytes) + ")" : "");
+  return stIcon(e)[1] + (e.pinned ? " · закреплено 📌" : "");
+}
+const selEntries = () => items.filter(e => sel.has(e.path));
+const reload = async () => { treeJson = ""; await loadTree(true); refreshStatus(); };
+
+// --- дерево слева ---
+async function ensureKids(p) {
+  if (kids[p]) return;
+  try { const j = await api("/api/tree?path=" + encodeURIComponent(p)); kids[p] = j.items.filter(i => i.type === "dir"); } catch (x) { kids[p] = []; }
+}
+function dropHandlers(el, path) {
+  el.addEventListener("dragover", ev => { if (dragPaths.length) { ev.preventDefault(); el.classList.add("dropt"); } });
+  el.addEventListener("dragleave", () => el.classList.remove("dropt"));
+  el.addEventListener("drop", ev => { ev.preventDefault(); el.classList.remove("dropt"); dropOn(path, ev.ctrlKey); });
+}
+function renderTree() {
+  const T = $("tree"); const keep = T.scrollTop; T.innerHTML = "";
+  const add = (p, name, e, depth) => {
+    const isOpen = openSet.has(p);
+    const ar = h("span", {class: "ar", text: isOpen ? "▾" : "▸"});
+    ar.addEventListener("click", async ev => {
+      ev.stopPropagation();
+      if (openSet.has(p)) openSet.delete(p); else { openSet.add(p); await ensureKids(p); }
+      renderTree();
+    });
+    const si = e ? stIcon(e) : ["☁️", "Яндекс.Диск"];
+    const row = h("div", {class: "tn" + (p === cur ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: p},
+      ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name}));
+    row.addEventListener("click", () => go(p));
+    dropHandlers(row, p);
+    if (e) row.addEventListener("contextmenu", ev => { ev.preventDefault(); showMenu(ev.clientX, ev.clientY, [e]); });
+    T.append(row);
+    if (isOpen && kids[p]) for (const k of kids[p]) add(k.path, k.name, k, depth + 1);
+  };
+  add("/", "Яндекс.Диск", null, 0);
+  T.scrollTop = keep;
+  const s = T.querySelector(".sel");
+  if (s) { const r = s.getBoundingClientRect(), t = T.getBoundingClientRect(); if (r.top < t.top || r.bottom > t.bottom) s.scrollIntoView({block: "nearest"}); }
+}
+
+// --- навигация ---
+async function go(p, push = true) {
+  cur = p; sel = new Set(); lastIdx = -1; filterText = ""; $("q").value = ""; searchQ = ""; $("snote").style.display = "none";
+  if (push) { hist.length = hp.i + 1; if (hist[hist.length - 1] !== p) hist.push(p); hp.i = hist.length - 1; }
+  treeJson = ""; crumbs(); updSel();
+  for (const a of parents(p)) openSet.add(a);
+  loadTree(true);
+  for (const a of parents(p)) await ensureKids(a);
+  renderTree();
+}
+function goUp() { if (cur !== "/") go(parentOf(cur)); }
+function histGo(d) { const i = hp.i + d; if (i >= 0 && i < hist.length) { hp.i = i; go(hist[i], false); } }
+
+// --- таблица справа ---
+function viewItems() {
+  const q = filterText.trim().toLowerCase();
+  const a = rawItems.filter(e => !q || e.name.toLowerCase().includes(q));
+  const byName = (x, y) => x.name.localeCompare(y.name, "ru", {numeric: true, sensitivity: "base"});
+  a.sort((x, y) => {
+    if ((x.type === "dir") !== (y.type === "dir")) return x.type === "dir" ? -1 : 1;
+    let r = 0;
+    if (sortKey === "size") r = (x.size || 0) - (y.size || 0);
+    else if (sortKey === "date") r = (x.modified || "").localeCompare(y.modified || "");
+    else if (sortKey === "type") r = typeOf(x).localeCompare(typeOf(y), "ru");
+    else r = byName(x, y);
+    return (r || byName(x, y)) * sortDir;
+  });
+  return a;
+}
+const COLDEF = [100, 150, 140];
+function loadCols() {
+  let c = [];
+  try { c = JSON.parse(localStorage.getItem("ydcols") || "[]"); } catch (x) {}
+  return COLDEF.map((d, i) => (typeof c[i] === "number" && c[i] >= 50 && c[i] <= 700) ? c[i] : d);
+}
+let cols = loadCols();
+function applyCols() { cols.forEach((w, i) => document.documentElement.style.setProperty("--c" + (i + 1), w + "px")); }
+function saveCols() { try { localStorage.setItem("ydcols", JSON.stringify(cols)); } catch (x) {} }
+function startResize(ev, i) {
+  ev.preventDefault(); ev.stopPropagation();
+  const x0 = ev.clientX, w0 = cols[i], hd = ev.target;
+  hd.classList.add("on");
+  const mv = m => { cols[i] = Math.max(50, Math.min(700, w0 + (x0 - m.clientX))); applyCols(); };
+  const up = () => { hd.classList.remove("on"); document.removeEventListener("mousemove", mv); document.removeEventListener("mouseup", up); saveCols(); };
+  document.addEventListener("mousemove", mv); document.addEventListener("mouseup", up);
+}
+function renderHead() {
+  const H = $("xhead"); H.innerHTML = "";
+  applyCols();
+  [["name", "Имя", ""], ["size", "Размер", "r"], ["type", "Тип", ""], ["date", "Дата", ""]].forEach(([k, t, cls], n) => {
+    const d = h("div", {class: cls, text: t + (sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""),
+      on: {click: () => { if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = 1; } renderList(); }}});
+    if (n > 0) d.append(h("span", {class: "xrs", title: "Потяни, чтобы изменить ширину; двойной щелчок — по умолчанию",
+      on: {mousedown: ev => startResize(ev, n - 1), click: ev => ev.stopPropagation(),
+           dblclick: ev => { ev.stopPropagation(); cols[n - 1] = COLDEF[n - 1]; applyCols(); saveCols(); }}}));
+    H.append(d);
+  });
+}
+function rowEl(e, i) {
+  const si = stIcon(e);
+  const cut = clip && clip.mode === "cut" && clip.paths.includes(e.path);
+  const row = h("div", {class: "xr" + (sel.has(e.path) ? " xs" : "") + (cut ? " cut" : ""), title: tip(e), draggable: true},
+    h("div", {class: "xn"}, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0], title: si[1]}), h("span", {text: e.type === "dir" ? "📁 " : "📄 "}), h("span", {class: "nm", text: e.name}), e.public ? h("span", {class: "lnk", text: " 🔗", title: "Есть публичная ссылка"}) : null,
+      e.folder ? h("span", {class: "fld2", text: e.folder, title: e.folder}) : null),
+    h("div", {class: "xc r", text: e.type === "file" ? fmt(e.size) : ""}), h("div", {class: "xc", text: typeOf(e)}), h("div", {class: "xc", text: fmtDate(e.modified)}));
+  row.dataset.path = e.path;
+  row.addEventListener("click", ev => {
+    ev.stopPropagation();
+    if (ev.shiftKey && lastIdx >= 0) {
+      const a = Math.min(lastIdx, i), b = Math.max(lastIdx, i);
+      if (!(ev.ctrlKey || ev.metaKey)) sel = new Set();
+      for (let k = a; k <= b; k++) sel.add(items[k].path);
+    } else if (ev.ctrlKey || ev.metaKey) { if (sel.has(e.path)) sel.delete(e.path); else sel.add(e.path); lastIdx = i; }
+    else { sel = new Set([e.path]); lastIdx = i; }
+    refreshSel();
+  });
+  row.addEventListener("dblclick", () => openEntry(e));
+  row.addEventListener("contextmenu", ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (!sel.has(e.path)) { sel = new Set([e.path]); lastIdx = i; refreshSel(); }
+    showMenu(ev.clientX, ev.clientY, selEntries());
+  });
+  row.addEventListener("dragstart", ev => {
+    if (!sel.has(e.path)) { sel = new Set([e.path]); lastIdx = i; refreshSel(); }
+    dragPaths = [...sel]; ev.dataTransfer.setData("text/plain", "ydsync"); ev.dataTransfer.effectAllowed = "copyMove";
+  });
+  row.addEventListener("dragend", () => { dragPaths = []; });
+  if (e.type === "dir" && !e.local_only) dropHandlers(row, e.path);
+  return row;
+}
+function renderList() {
+  items = viewItems();
+  const L = $("list"); L.innerHTML = "";
+  const have = new Set(items.map(e => e.path));
+  for (const p of [...sel]) if (!have.has(p)) sel.delete(p);
+  if (!items.length) L.append(h("div", {class: "empty", text: filterText ? "Ничего не найдено" : "Папка пуста"}));
+  items.forEach((e, i) => L.append(rowEl(e, i)));
+  renderHead(); updSel();
+}
+function refreshSel() {
+  for (const r of $("list").children) if (r.dataset && r.dataset.path) r.classList.toggle("xs", sel.has(r.dataset.path));
+  updSel();
+}
+function updSel() {
+  const es = selEntries(), n = es.length;
+  let bytes = 0; for (const e of es) bytes += e.type === "file" ? (e.size || 0) : (e.scanned ? (e.bytes || 0) : 0);
+  $("xstatus").textContent = n ? "Выбрано элементов: " + n + (bytes ? ". Размер: " + fmt(bytes) : "") : "Элементов: " + items.length;
+  const loc = es.some(e => e.local_only), all = n > 0 && es.every(e => e.selected);
+  $("tbLink").disabled = n !== 1 || loc;
+  $("tbSync").disabled = !n || loc;
+  $("tbSync").textContent = all ? "☁ Оставить только в облаке" : "💾 Сохранить на компьютере";
+  $("tbDl").disabled = !n || loc;
+  $("tbDel").disabled = !n;
+  $("tbPaste").style.display = clip ? "" : "none";
+  if (clip) $("tbPaste").textContent = "📋 Вставить (" + clip.paths.length + ")";
+  $("bUp").disabled = cur === "/"; $("bBack").disabled = hp.i <= 0; $("bFwd").disabled = hp.i >= hist.length - 1;
+}
+function noteSearch(j) {
+  const n = $("snote"); n.innerHTML = ""; n.style.display = "";
+  n.append("Найдено: " + j.items.length + (j.truncated ? "+ (показаны первые)" : "") + ". ");
+  if (j.unscanned > 0) {
+    n.append("Ищу только по уже прочитанным папкам (непрочитанных: " + j.unscanned + "). ");
+    if (j.index_state === "pending" || j.index_state === "running") n.append("Идёт чтение всего диска, повторите поиск позже.");
+    else n.append(h("button", {text: "Прочитать весь диск для поиска", on: {click: async () => {
+      if (!confirm("Демон прочитает все папки диска (около 8 папок в секунду, для больших дисков это час-два) и нагрузит лимит API. Начать?")) return;
+      await api("/api/index_all", {}); toast("Чтение диска запущено. Прогресс виден в состоянии демона."); refreshStatus();
+    }}}));
+  } else n.append("Индекс покрывает весь диск.");
+}
+async function doSearch(text) {
+  text = (text || "").trim();
+  if (text.length < 2) { toast("Введите хотя бы 2 символа"); return; }
+  searchQ = text; sel = new Set(); lastIdx = -1; crumbs();
+  await reload();
+}
+let kidsBusy = false;
+async function refreshKids() {
+  // значки папок в левом дереве обновляем и у родителей/раскрытых узлов, а не только у открытой папки
+  if (kidsBusy) return;
+  kidsBusy = true;
+  try {
+    const todo = new Set(["/"]); let acc = "";
+    for (const part of cur.split("/").filter(Boolean)) { todo.add(acc || "/"); acc += "/" + part; }
+    for (const p of openSet) todo.add(p);
+    todo.delete(cur);
+    let changed = false, n = 0;
+    for (const p of todo) {
+      if (!kids[p] || ++n > 10) continue;
+      try {
+        const j = await api("/api/tree?path=" + encodeURIComponent(p));
+        const k = j.items.filter(i => i.type === "dir");
+        if (JSON.stringify(k) !== JSON.stringify(kids[p])) { kids[p] = k; changed = true; }
+      } catch (x) {}
+    }
+    if (changed) renderTree();
+  } finally { kidsBusy = false; }
+}
+async function loadTree(force) {
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    if (searchQ) {
+      if (!force) return;
+      const j = await api("/api/search?q=" + encodeURIComponent(searchQ));
+      treeJson = ""; rawItems = j.items; renderList(); noteSearch(j);
+      return;
+    }
+    const j = await api("/api/tree?path=" + encodeURIComponent(cur));
+    const s = JSON.stringify(j);
+    if (force || s !== treeJson) { treeJson = s; rawItems = j.items; renderList(); }
+    kids[cur] = j.items.filter(i => i.type === "dir"); renderTree();
+    refreshKids();
+  } catch (e) {
+    $("list").innerHTML = ""; $("list").append(h("div", {class: "empty err", text: "Не удалось прочитать папку: " + e.message}));
+  } finally { busy = false; if (again) { again = false; loadTree(true); } }
+}
+
+// --- действия ---
+function openEntry(e) { if (e.type === "dir") go(e.path); else if (!e.local_only) openFile(e); }
+function setClip(mode, es) { clip = {mode, paths: es.map(e => e.path)}; renderList(); }
+async function doPaste(dest) {
+  if (!clip) return;
+  const c = clip;
+  try {
+    const r = await api("/api/paste", {mode: c.mode, paths: c.paths, dest});
+    const bad = r.results.filter(x => !x.ok);
+    if (bad.length) alert(bad.map(x => x.path + ": " + x.msg).join("\n"));
+    if (c.mode === "cut") clip = null;
+  } catch (x) { alert(x.message); }
+  kids[dest] = null; await reload();
+}
+async function dropOn(dest, copy) {
+  const paths = dragPaths.filter(p => p !== dest && (copy || parentOf(p) !== dest) && !dest.startsWith(p + "/"));
+  if (!paths.length) return;
+  const prev = clip; clip = {mode: copy ? "copy" : "cut", paths};
+  await doPaste(dest); clip = prev; renderList();
+}
+async function newDir() {
+  const name = prompt("Имя новой папки:");
+  if (!name) return;
+  try {
+    const r = await api("/api/mkdir", {parent: cur, name});
+    toast(r.on_nas ? "Папка создана в облаке и на устройстве" : "Папка создана в облаке, а на устройстве создать не удалось");
+  } catch (x) { alert(x.message); }
+  await reload();
+}
+async function renameItem(e) {
+  const name = prompt("Новое имя:", e.name);
+  if (!name || name === e.name) return;
+  try { await api("/api/rename", {path: e.path, name}); } catch (x) { alert(x.message); }
+  await reload();
+}
+async function setSync(es, want) {
+  if (!want) {
+    let n = 0, b = 0;
+    for (const e of es) { n += e.type === "dir" ? (e.local_files || 0) : (e.downloaded ? 1 : 0); b += e.type === "dir" ? (e.local_bytes || 0) : (e.downloaded ? e.size : 0); }
+    if (n && !confirm("Оставить только в облаке (" + es.length + ")?\nС устройства будут удалены скачанные файлы: " + n + " (" + fmt(b) + "). В облаке они останутся.\n(Закреплённые 📌 останутся.)")) return;
+  }
+  for (const e of es) { try { await api("/api/select", {path: e.path, selected: want}); } catch (x) { alert(x.message); break; } }
+  await reload();
+}
+async function togglePin(e) {
+  try { await api("/api/pin", {path: e.path, pinned: !e.pin_own}); } catch (x) { alert(x.message); }
+  await reload();
+}
+async function downloadNow(paths) {
+  try { await api("/api/download", {paths}); } catch (x) { alert(x.message); }
+  await reload();
+}
+async function removeSel(es) {
+  if (!es.length) return;
+  const what = es.length === 1 ? (es[0].type === "dir" ? "папку «" + es[0].name + "» со всем содержимым" : "файл «" + es[0].name + "»") : "выбранное (" + es.length + ") вместе с содержимым папок";
+  if (!confirm("Удалить " + what + "?\nВ облаке — в корзину Диска, на устройстве — в archive (по датам).")) return;
+  try {
+    const r = await api("/api/remove", {paths: es.map(e => e.path)});
+    const bad = r.results.filter(x => !x.ok);
+    if (bad.length) alert(bad.map(x => x.path + ": " + x.msg).join("\n"));
+  } catch (x) { alert(x.message); }
+  sel = new Set(); await reload();
+}
+function copyText(t) {
+  const fallback = () => {
+    const a = document.createElement("textarea"); a.value = t; a.style.position = "fixed"; a.style.opacity = "0";
+    document.body.append(a); a.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch (x) {}
+    a.remove(); return ok;
+  };
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(() => true, () => fallback());
+  return Promise.resolve(fallback());
+}
+async function copyLink(e) {
+  let r;
+  try { r = await api("/api/link", {path: e.path}); } catch (x) { alert("Не удалось сделать ссылку: " + x.message); return; }
+  const ok = await copyText(r.url);
+  if (ok) toast("Ссылка скопирована: " + r.url); else prompt("Ссылка (скопируйте вручную, Ctrl+C):", r.url);
+}
+async function unlinkItems(es) {
+  if (!confirm("Закрыть доступ по ссылке" + (es.length > 1 ? " у " + es.length + " объектов" : " у «" + es[0].name + "»") + "?\nУ тех, кому ссылку уже отправили, она перестанет открываться.")) return;
+  try {
+    const r = await api("/api/unlink", {paths: es.map(z => z.path)});
+    toast(r.errors.length ? "Не удалось: " + r.errors.join("; ") : "Ссылка удалена");
+  } catch (x) { alert("Не удалось удалить ссылку: " + x.message); }
+  go(cur, false);
+}
+function toast(t) {
+  const d = h("div", {class: "banner", text: t, style: "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60"});
+  document.body.append(d); setTimeout(() => d.remove(), 4000);
+}
+
+// --- меню, кнопки, клавиатура ---
+async function loadFailed() {
+  const P = $("failpanel");
+  let d;
+  try { d = await api("/api/failed"); } catch (x) { P.textContent = x.message; return; }
+  P.innerHTML = "";
+  const top = h("div", {style: "margin-bottom:4px"});
+  top.append(document.createTextNode("Файлов: " + d.total + (d.total > d.items.length ? " (показано " + d.items.length + ") " : " ")));
+  const all = h("button", {text: "Повторить все"});
+  all.onclick = async () => { await retryItems(["/"]); loadFailed(); };
+  top.append(all); P.append(top);
+  for (const it of d.items) {
+    const row = h("div", {style: "padding:2px 0;border-top:1px solid #8883;cursor:pointer"});
+    const nxt = it.next ? new Date(it.next * 1000).toLocaleString("ru") : "";
+    row.append(h("div", {text: it.path, style: "word-break:break-all"}));
+    row.append(h("div", {text: "попыток " + it.n + (it.err ? " · " + it.err : "") + (nxt ? " · следующая " + nxt : ""), style: "font-size:12px;opacity:.7"}));
+    const b = h("button", {text: "Повторить", style: "margin-top:2px"});
+    b.onclick = async ev => { ev.stopPropagation(); await retryItems([it.path]); loadFailed(); };
+    row.append(b);
+    row.onclick = async () => {
+      const dir = parentOf(it.path);
+      await go(dir);
+      sel = new Set([it.path]); updSel();
+      const r = [...$("list").children].find(x => x.dataset && x.dataset.path === it.path);
+      if (r) r.scrollIntoView({block: "center"});
+    };
+    P.append(row);
+  }
+}
+$("failink").addEventListener("click", () => {
+  failOpen = !failOpen; $("failpanel").style.display = failOpen ? "" : "none";
+  if (failOpen) loadFailed();
+  refreshStatus();
+});
+async function retryItems(paths) {
+  try { await api("/api/retry", {paths}); } catch (x) { alert(x.message); }
+  await reload();
+}
+function hideMenu() { const m = document.getElementById("ctx"); if (m) m.remove(); }
+document.addEventListener("click", hideMenu);
+document.addEventListener("scroll", hideMenu, true);
+function showMenu(x, y, es) {
+  hideMenu();
+  const n = es.length, e = es[0], loc = es.some(z => z.local_only), menu = [];
+  const sfx = n > 1 ? " (" + n + ")" : "";
+  if (n === 1) menu.push(["Открыть", () => openEntry(e), false]);
+  if (es.some(z => z.fail || z.failed)) menu.push(["Повторить скачивание ❌" + sfx, () => retryItems(es.filter(z => z.fail || z.failed).map(z => z.path)), false]);
+  if (n) {
+    menu.push(["Скачать" + sfx + " — вне очереди", () => downloadNow(es.map(z => z.path)), loc]);
+    if (n === 1) menu.push(["Скопировать ссылку на Яндекс.Диске", () => copyLink(e), loc]);
+    if (es.some(z => z.public)) menu.push(["Удалить ссылку" + (n > 1 ? " (" + es.filter(z => z.public).length + ")" : ""), () => unlinkItems(es.filter(z => z.public)), false]);
+    menu.push(null);
+    menu.push(["Сохранить на компьютере", () => setSync(es, true), loc || es.every(z => z.selected)]);
+    menu.push(["Оставить только в облаке", () => setSync(es, false), loc || !es.some(z => z.selected || z.partial)]);
+    if (n === 1) menu.push([e.pin_own ? "Снять закрепление 📌" : "Закрепить 📌", () => togglePin(e), e.pinned && !e.pin_own]);
+    menu.push(null);
+    menu.push(["Вырезать" + sfx, () => setClip("cut", es), false]);
+    menu.push(["Копировать" + sfx, () => setClip("copy", es), false]);
+  }
+  if (clip) menu.push(["Вставить" + (n === 1 && e.type === "dir" ? " в «" + e.name + "»" : ""), () => doPaste(n === 1 && e.type === "dir" && !e.local_only ? e.path : cur), false]);
+  if (n === 1) menu.push(["Переименовать (F2)", () => renameItem(e), e.local_only]);
+  menu.push(["Создать папку", newDir, false]);
+  menu.push(["История изменений", () => showHistory(n === 1 ? e.path : cur), false]);
+  if (n) { menu.push(null); menu.push(["Удалить" + sfx, () => removeSel(es), false]); }
+  const m = h("div", {class: "ctx", id: "ctx"});
+  for (const it of menu) {
+    if (!it) { m.append(h("hr")); continue; }
+    const d = h("div", {text: it[0], class: it[2] ? "dis" : ""});
+    if (!it[2]) d.addEventListener("click", ev => { ev.stopPropagation(); hideMenu(); it[1](); });
+    m.append(d);
+  }
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + "px";
+  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + "px";
+}
+$("list").addEventListener("click", () => { sel = new Set(); refreshSel(); });
+$("list").addEventListener("contextmenu", ev => { ev.preventDefault(); sel = new Set(); refreshSel(); showMenu(ev.clientX, ev.clientY, []); });
+$("bBack").addEventListener("click", () => histGo(-1));
+$("bFwd").addEventListener("click", () => histGo(1));
+$("bUp").addEventListener("click", goUp);
+$("tbLink").addEventListener("click", () => { const es = selEntries(); if (es.length === 1) copyLink(es[0]); });
+$("tbSync").addEventListener("click", () => { const es = selEntries(); if (es.length) setSync(es, !es.every(e => e.selected)); });
+$("tbDl").addEventListener("click", () => { const es = selEntries(); if (es.length) downloadNow(es.map(e => e.path)); });
+$("tbNew").addEventListener("click", newDir);
+$("tbReread").addEventListener("click", async () => {
+  if (cur === "/") { toast("Для корня используйте «Обновить сейчас»"); return; }
+  try { await api("/api/reread", {path: cur}); toast("Перечитываю: " + cur); refreshStatus(); } catch (x) { alert(x.message); }
+});
+// --- загрузка файлов с компьютера в открытую папку ---
+function uploadOne(file, folder, card) {
+  return new Promise(resolve => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/upload?path=" + encodeURIComponent(folder) + "&name=" + encodeURIComponent(file.name));
+    x.setRequestHeader("X-YD", "1");
+    x.upload.onprogress = ev => {
+      if (!ev.lengthComputable) return;
+      card.bar.style.width = (ev.loaded * 100 / ev.total) + "%";
+      card.txt.textContent = ev.loaded < ev.total ? "На устройство: " + fmt(ev.loaded) + " из " + fmt(ev.total) : "Сохраняю на устройстве…";
+    };
+    x.onload = () => {
+      let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200) resolve(j); else resolve({error: j.error || ("ошибка " + x.status), failed: true});
+    };
+    x.onerror = () => resolve({error: "нет связи с демоном", failed: true});
+    x.send(file);
+  });
+}
+async function uploadFiles(files, folder) {
+  if (!files.length) return;
+  const box = $("jobs"); let ok = 0; const bad = [];
+  for (const f of files) {
+    const bar = h("i"), txt = h("span", {text: "Ожидание…"});
+    const card = {bar, txt};
+    const el = h("div", {class: "job"}, h("div", {class: "r"}, h("b", {text: "⬆ " + f.name, style: "overflow:hidden;text-overflow:ellipsis"}), txt), h("div", {class: "bar"}, bar));
+    box.append(el);
+    const r = await uploadOne(f, folder, card);
+    el.remove();
+    if (r.failed) bad.push(f.name + ": " + r.error);
+    else { ok++; if (r.cloud === false) bad.push(f.name + ": на устройстве есть, " + r.error); }
+  }
+  toast((ok ? "Загружено на устройство: " + ok + " (в облако отправляется отдельно, ход виден в очереди)" : "") + (bad.length ? (ok ? ". " : "") + "Проблемы: " + bad.join("; ") : ""));
+  go(cur, false);
+}
+$("tbUp").addEventListener("click", () => { if (searchQ) return; $("upfile").value = ""; $("upfile").click(); });
+$("upfile").addEventListener("change", () => uploadFiles([...$("upfile").files], cur));
+$("list").addEventListener("dragover", e => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault(); });
+$("list").addEventListener("drop", e => {
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length && !searchQ) { e.preventDefault(); uploadFiles([...e.dataTransfer.files], cur); }
+});
+$("tbPaste").addEventListener("click", () => { const es = selEntries(); doPaste(es.length === 1 && es[0].type === "dir" ? es[0].path : cur); });
+$("tbDel").addEventListener("click", () => removeSel(selEntries()));
+async function showHistory(path) {
+  $("histtitle").textContent = "История изменений: " + (path === "/" ? "весь диск" : path);
+  const L = $("histlist"); L.innerHTML = "Загрузка…"; $("histbox").style.display = "";
+  try {
+    const j = await api("/api/history?path=" + encodeURIComponent(path));
+    L.innerHTML = "";
+    if (!j.items.length) L.append(h("div", {class: "empty", text: "Записей пока нет"}));
+    for (const x of j.items) L.append(h("div", {class: "hrow"}, h("span", {class: "t", text: new Date(x.ts * 1000).toLocaleString("ru-RU")}),
+      h("span", {text: x.kind}), h("span", {class: "p", text: x.path + (x.info ? "  " + x.info : "")})));
+  } catch (x) { L.textContent = x.message; }
+}
+$("histclose").addEventListener("click", () => { $("histbox").style.display = "none"; });
+$("histbox").addEventListener("click", ev => { if (ev.target === $("histbox")) $("histbox").style.display = "none"; });
+$("tbHist").addEventListener("click", () => { const es = selEntries(); showHistory(es.length === 1 ? es[0].path : cur); });
+// --- локальный архив ---
+let arRel = "", arSel = new Set(), arKids = {}, arOpen = new Set([""]);
+const arParts = rel => rel ? rel.split("/") : [];
+function arAncestors(rel) { const ps = arParts(rel), out = [""]; for (let i = 1; i <= ps.length; i++) out.push(ps.slice(0, i).join("/")); return out; }
+async function arEnsure(rel) {
+  if (arKids[rel]) return;
+  try { const j = await api("/api/archive?rel=" + encodeURIComponent(rel)); arKids[rel] = j.items.filter(i => i.type === "dir"); }
+  catch (x) { arKids[rel] = []; }
+}
+function renderArTree() {
+  const T = $("artree"), keep = T.scrollTop; T.innerHTML = "";
+  const add = (rel, name, depth) => {
+    const open = arOpen.has(rel);
+    const ar = h("span", {class: "ar", text: open ? "▾" : "▸"});
+    ar.addEventListener("click", async ev => {
+      ev.stopPropagation();
+      if (arOpen.has(rel)) arOpen.delete(rel); else { arOpen.add(rel); await arEnsure(rel); }
+      renderArTree();
+    });
+    const row = h("div", {class: "tn" + (rel === arRel ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: rel || "Архив"},
+      ar, h("span", {class: "st", text: "📁"}), h("span", {class: "nm", text: name}));
+    row.addEventListener("click", () => loadArchive(rel));
+    T.append(row);
+    if (open && arKids[rel]) for (const k of arKids[rel]) add(k.rel, k.name, depth + 1);
+  };
+  add("", "Архив", 0);
+  T.scrollTop = keep;
+  const s = T.querySelector(".sel");
+  if (s) { const r = s.getBoundingClientRect(), t = T.getBoundingClientRect(); if (r.top < t.top || r.bottom > t.bottom) s.scrollIntoView({block: "nearest"}); }
+}
+function renderArCrumbs() {
+  const C = $("arcrumbs"); C.innerHTML = "";
+  const ps = arParts(arRel);
+  C.append(h("a", {text: "Архив", on: {click: () => loadArchive("")}}));
+  ps.forEach((n, i) => { C.append(document.createTextNode(" › ")); C.append(h("a", {text: n, on: {click: () => loadArchive(ps.slice(0, i + 1).join("/"))}})); });
+}
+async function loadArchive(rel, fresh) {
+  if (fresh) arKids = {};
+  if (rel !== undefined) arRel = rel;
+  const L = $("arlist"); L.innerHTML = ""; arSel = new Set(); updAr();
+  $("arUp").disabled = !arRel;
+  $("armsg").textContent = "Загрузка…";
+  renderArCrumbs();
+  let j; try { j = await api("/api/archive?rel=" + encodeURIComponent(arRel) + (fresh ? "&fresh=1" : "")); } catch (x) { $("armsg").textContent = x.message; return; }
+  arKids[arRel] = j.items.filter(i => i.type === "dir");
+  for (const a of arAncestors(arRel)) { arOpen.add(a); await arEnsure(a); }
+  renderArTree();
+  const nd = j.items.filter(i => i.type === "dir").length, nf = j.items.length - nd;
+  $("armsg").textContent = j.items.length ? "" : "Пусто";
+  const sc = j.scan ? " · проход по архиву: " + j.scan.state + (j.scan.state === "идёт" ? " (папок " + j.scan.dirs + ", файлов " + j.scan.files + ", md5 посчитан у " + j.scan.hashed + ")" : "") : "";
+  $("arstatus").textContent = (j.items.length ? "Папок: " + nd + ", файлов: " + nf + (j.truncated ? " (показаны первые 5000)" : "") : "") + sc;
+  for (const it of j.items) {
+    const cb = h("input", {type: "checkbox"});
+    cb.addEventListener("change", () => { if (cb.checked) arSel.add(it.rel); else arSel.delete(it.rel); updAr(); });
+    const name = it.type === "dir" ? h("a", {href: "#", text: "📁 " + it.name, on: {click: ev => { ev.preventDefault(); loadArchive(it.rel); }}}) : h("a", {href: "/api/archive/file?rel=" + encodeURIComponent(it.rel), target: "_blank", text: "📄 " + it.name});
+    const row = h("div", {class: "trow"}, cb, name, h("span", {class: "meta", text: it.type === "file" ? fmt(it.size) : ""}), h("span", {class: "meta", text: fmtDate(new Date(it.mtime * 1000).toISOString())}));
+    if (it.type === "dir") row.addEventListener("dblclick", () => loadArchive(it.rel));
+    L.append(row);
+  }
+}
+function updAr() { $("arRestore").disabled = $("arPurge").disabled = !arSel.size; }
+async function arAct(what) {
+  const rels = [...arSel];
+  if (what === "purge" && !confirm("Удалить из архива навсегда (" + rels.length + ")? Вернуть будет нельзя.")) return;
+  try {
+    const r = await api("/api/archive/" + what, {rels});
+    if (what === "restore") alert("Возвращено на устройство файлов: " + r.restored + (r.upload ? "" : "\nВыгрузка в облако выключена: в облаке они не появятся, пока её не включить.") + (r.errors.length ? "\n\nОшибки:\n" + r.errors.join("\n") : ""));
+    else if (r.errors.length) alert(r.errors.join("\n"));
+  } catch (x) { alert(x.message); }
+  loadArchive(undefined, true); refreshStatus();
+}
+$("arRestore").addEventListener("click", () => arAct("restore"));
+$("arPurge").addEventListener("click", () => arAct("purge"));
+$("arReload").addEventListener("click", () => loadArchive(undefined, true));
+$("arUp").addEventListener("click", () => loadArchive(arRel.split("/").slice(0, -1).join("/")));
+// --- корзина Диска ---
+let trSel = new Set(), trPath = "trash:/", trOrigin = "", trNext = null;
+function trBack() {
+  if (trPath === "trash:/") return;
+  const up = trPath.replace(/\/[^\/]*$/, "");
+  const top = up.indexOf("/", 7) < 0;                      // trash:/имя -> trash:/
+  loadTrash(top ? "trash:/" : up, top ? "" : trOrigin.replace(/\/[^\/]*$/, ""));
+}
+async function loadTrash(path, origin, more) {
+  if (typeof path === "string") { trPath = path; trOrigin = origin || ""; }
+  const L = $("trlist");
+  if (!more) { L.innerHTML = ""; trSel = new Set(); updTr(); trNext = null; }
+  $("trBack").disabled = trPath === "trash:/";
+  $("trMore").style.display = "none";
+  $("trmsg").textContent = "Загрузка…";
+  let j; try { j = await api("/api/trash?path=" + encodeURIComponent(trPath) + "&origin=" + encodeURIComponent(trOrigin) + "&offset=" + (more ? trNext : 0)); } catch (x) { $("trmsg").textContent = x.message; return; }
+  trNext = j.next;
+  $("trMore").style.display = trNext === null || trNext === undefined ? "none" : "";
+  const shown = j.offset + j.items.length;
+  $("trmsg").textContent = (trPath === "trash:/" ? "" : trOrigin + " · ") + (j.total ? "Показано " + shown + " из " + j.total : "Пусто");
+  for (const it of j.items) {
+    const cb = h("input", {type: "checkbox"});
+    if (!it.top) cb.disabled = true;                       // восстановить и удалить можно только объект верхнего уровня
+    cb.addEventListener("change", () => { if (cb.checked) trSel.add(it.id); else trSel.delete(it.id); updTr(); });
+    let name, state = "";
+    if (it.type === "dir") {
+      name = h("a", {href: "#", text: "📁 " + it.name, on: {click: ev => { ev.preventDefault(); loadTrash(it.id, it.origin); }}});
+    } else if (it.arch) {
+      name = h("a", {href: "/api/archive/file?rel=" + encodeURIComponent(it.arch), target: "_blank", text: "📄 " + it.name});
+      state = "в нашем архиве";
+    } else {
+      name = h("a", {href: "/api/trash/open?path=" + encodeURIComponent(it.id), target: "_blank", text: "📄 " + it.name});
+      state = "нет у нас (откроется из корзины)";
+    }
+    L.append(h("div", {class: "trow"}, cb, name, h("span", {class: "meta", text: it.top ? it.origin : ""}),
+      h("span", {class: "meta", text: state}), h("span", {class: "meta", text: it.type === "file" ? fmt(it.size) : ""}),
+      h("span", {class: "meta", text: fmtDate(it.deleted || it.modified)})));
+  }
+}
+function updTr() { $("trRestore").disabled = $("trPurge").disabled = !trSel.size; }
+async function trAct(what) {
+  const ids = [...trSel];
+  if (what === "purge" && !confirm("Удалить навсегда (" + ids.length + ")? Восстановить будет нельзя.")) return;
+  try {
+    const r = await api("/api/trash/" + what, {ids});
+    const bad = r.results.filter(x => !x.ok);
+    if (bad.length) alert(bad.map(x => x.id + ": " + x.msg).join("\n"));
+  } catch (x) { alert(x.message); }
+  loadTrash(); refreshStatus();
+}
+$("trRestore").addEventListener("click", () => trAct("restore"));
+$("trPurge").addEventListener("click", () => trAct("purge"));
+$("trReload").addEventListener("click", () => loadTrash());
+$("trBack").addEventListener("click", trBack);
+$("trMore").addEventListener("click", () => loadTrash(undefined, undefined, true));
+// --- сохранение корзины в локальный архив ---
+let trImpTimer = null, trImpLast = null;
+const gb = n => (n / 1e9).toFixed(1) + " ГБ";
+async function trImpPoll() {
+  let s; try { s = await api("/api/trash_import"); } catch (x) { return; }
+  trImpLast = s;
+  const run = s.state === "идёт";
+  $("trImpScan").disabled = run; $("trImpStop").disabled = !run;
+  $("trImpGo").disabled = run || !(s.todo_files > 0);
+  if (!s.mode) { $("trimp").textContent = ""; }
+  else {
+    $("trimp").textContent = (s.mode === "scan" ? "Подсчёт: " : "Сохранение: ") + s.state + " · в корзине файлов: " + s.files + " (" + gb(s.bytes) +
+      "), уже есть у нас: " + s.have_files + ", нет: " + s.todo_files + " (" + gb(s.todo_bytes) + ")" +
+      (s.mode === "download" ? ", сохранено: " + s.done_files + " (" + gb(s.done_bytes) + ")" : "") +
+      (s.errors ? ", ошибок: " + s.errors + (s.last_error ? " (" + s.last_error + ")" : "") : "");
+  }
+  if (run && !trImpTimer) trImpTimer = setInterval(trImpPoll, 3000);
+  if (!run && trImpTimer) { clearInterval(trImpTimer); trImpTimer = null; }
+}
+async function trImpStart(action) {
+  if (action === "download" && !confirm("Скачать в архив недостающие файлы из корзины: " + (trImpLast ? trImpLast.todo_files + " шт., " + gb(trImpLast.todo_bytes) : "") + "?")) return;
+  try { const r = await api("/api/trash_import", {action}); if (!r.ok) alert("Уже идёт"); } catch (x) { alert(x.message); }
+  trImpPoll();
+}
+$("trImpScan").addEventListener("click", () => trImpStart("scan"));
+$("trImpGo").addEventListener("click", () => trImpStart("download"));
+$("trImpStop").addEventListener("click", async () => { try { await api("/api/trash_import", {action: "stop"}); } catch (x) {} trImpPoll(); });
+$("q").addEventListener("input", () => { if (searchQ) return; filterText = $("q").value; renderList(); });
+$("q").addEventListener("keydown", ev => { if (ev.key === "Enter") doSearch($("q").value); });
+$("tbSearch").addEventListener("click", () => doSearch($("q").value));
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape") { hideMenu(); }
+  if (tab !== "tree") return;
+  const t = ev.target.tagName; if (t === "INPUT" || t === "TEXTAREA" || t === "SELECT") return;
+  const es = selEntries(), k = ev.key, ctrl = ev.ctrlKey || ev.metaKey, lk = k.toLowerCase();
+  let ok = true;
+  if (k === "Enter" && es.length === 1) openEntry(es[0]);
+  else if (k === "Delete" && es.length) removeSel(es);
+  else if (k === "F2" && es.length === 1) renameItem(es[0]);
+  else if (ctrl && lk === "a") { sel = new Set(items.map(e => e.path)); refreshSel(); }
+  else if (ctrl && lk === "c" && es.length) setClip("copy", es);
+  else if (ctrl && lk === "x" && es.length) setClip("cut", es);
+  else if (ctrl && lk === "v" && clip) doPaste(es.length === 1 && es[0].type === "dir" ? es[0].path : cur);
+  else if (k === "Backspace") goUp();
+  else if (ev.altKey && k === "ArrowLeft") histGo(-1);
+  else if (ev.altKey && k === "ArrowRight") histGo(1);
+  else if (k === "Escape") { sel = new Set(); refreshSel(); }
+  else if ((k === "ArrowDown" || k === "ArrowUp") && items.length) {
+    let i = es.length ? items.findIndex(e => e.path === es[es.length - 1].path) : -1;
+    i = Math.max(0, Math.min(items.length - 1, i + (k === "ArrowDown" ? 1 : -1)));
+    sel = new Set([items[i].path]); lastIdx = i; refreshSel();
+    const row = $("list").children[i]; if (row && row.scrollIntoView) row.scrollIntoView({block: "nearest"});
+  } else ok = false;
+  if (ok) ev.preventDefault();
+});
+
+// ---------- открытие файлов ----------
+const dismissed = new Set(), autoOpen = new Set(), opened = new Set();
+let jobTimer = null;
+async function openFile(e) {
+  try { const r = await api("/api/open", {path: e.path}); autoOpen.add(r.id); pollJobs(); } catch (x) { alert(x.message); }
+}
+function fileUrl(p, dl) { return "/api/file?path=" + encodeURIComponent(p) + (dl ? "&dl=1" : ""); }
+async function pollJobs() {
+  let j; try { j = (await api("/api/jobs")).jobs; } catch (e) { return; }
+  const box = $("jobs"); box.innerHTML = "";
+  for (const x of j) {
+    if (dismissed.has(x.id)) continue;
+    const pct = x.size ? Math.min(100, x.done * 100 / x.size) : (x.state === "done" ? 100 : 0);
+    const card = h("div", {class: "job"});
+    card.append(h("div", {class: "r"}, h("b", {text: x.name}), h("span", {class: "chip", text: x.state === "running" ? fmt(x.done) + " из " + fmt(x.size) : ({done: "готово", cancelled: "отменено", error: "ошибка"})[x.state]})));
+    if (x.state === "running") {
+      card.append(h("div", {class: "bar"}, h("i", {style: "width:" + pct + "%"})),
+        h("div", {class: "r"}, h("span", {class: "chip", text: "Скачиваю из облака…"}), h("button", {text: "Отмена", on: {click: async () => { await api("/api/jobs/cancel", {id: x.id}); pollJobs(); }}})));
+    } else if (x.state === "done") {
+      card.append(h("div", {class: "r"}, h("span", {}, h("a", {class: "btn", href: fileUrl(x.path, false), target: "_blank", text: "Открыть"}), " ", h("a", {class: "btn", href: fileUrl(x.path, true), text: "Скачать"})),
+        h("button", {text: "×", on: {click: () => { dismissed.add(x.id); pollJobs(); }}})));
+      if (autoOpen.has(x.id) && !opened.has(x.id)) { opened.add(x.id); window.open(fileUrl(x.path, false), "_blank"); }
+    } else {
+      card.append(h("div", {class: "r"}, h("span", {class: "chip err", text: x.error || ""}), h("button", {text: "×", on: {click: () => { dismissed.add(x.id); pollJobs(); }}})));
+    }
+    box.append(card);
+  }
+  const running = j.some(x => x.state === "running");
+  if (running && !jobTimer) jobTimer = setInterval(pollJobs, 500);
+  if (!running && jobTimer) { clearInterval(jobTimer); jobTimer = null; }
+}
+
+// ---------- аккаунт ----------
+let accTimer = null;
+async function loadAccount() {
+  let i; try { i = await api("/api/auth"); } catch (e) { $("accstate").textContent = e.message; return; }
+  const src = {oauth: "вход через OAuth", token_file: "токен из файла", none: "нет"}[i.source];
+  $("accstate").textContent = i.source === "none" ? "Не выполнен вход в Яндекс" : "Аккаунт: " + (i.login || "не удалось проверить") + " (" + src + (i.has_refresh ? ", токен обновляется сам" : "") + ")";
+  if (!$("cid").value) $("cid").value = i.client_id || "";
+  $("accin").disabled = !i.app_configured;
+  const f = i.flow, box = $("accflow");
+  if (!(f.state === "pending" && f.mode === "code" && box.dataset.code)) box.innerHTML = "";
+  if (f.state === "pending" && f.mode === "code") {
+    if (accTimer) { clearInterval(accTimer); accTimer = null; }
+    if (!box.dataset.code) {
+      box.dataset.code = "1";
+      const inp = h("input", {id: "acode", placeholder: "код подтверждения", autocomplete: "off", style: "width:100%;margin:6px 0;font:inherit;padding:6px 8px"});
+      box.append(h("div", {}, "1) Открой ", h("a", {href: f.url, target: "_blank", text: "страницу подтверждения Яндекса"}), " (на любом устройстве) и разреши доступ.", h("br"), "2) Яндекс покажет код: введи его:"), inp,
+        h("button", {class: "pri", text: "Подтвердить", on: {click: async () => { try { await api("/api/auth/code", {code: inp.value}); box.dataset.code = ""; loadAccount(); } catch (e) { alert(e.message); } }}}));
+    }
+    return;
+  }
+  box.dataset.code = "";
+  if (f.state === "pending") {
+    box.append(h("div", {style: "margin:6px 0"}, "Открой ", h("a", {href: f.url, target: "_blank", text: f.url}), " и введи код:"),
+      h("div", {style: "font:700 28px ui-monospace,monospace;letter-spacing:3px", text: f.user_code}), h("div", {class: "chip", text: "Жду подтверждения…"}));
+    if (!accTimer) accTimer = setInterval(loadAccount, 2000);
+  } else {
+    if (accTimer) { clearInterval(accTimer); accTimer = null; }
+    if (f.state === "error") box.append(h("div", {class: "err", text: "Не удалось войти: " + f.msg}));
+    if (f.state === "ok") box.append(h("div", {style: "color:var(--ok)", text: "Вход выполнен"}));
+  }
+}
+$("accapp").addEventListener("click", async () => {
+  try { await api("/api/auth/app", {client_id: $("cid").value, client_secret: $("csec").value}); $("csec").value = ""; loadAccount(); } catch (e) { alert(e.message); }
+});
+$("accin").addEventListener("click", async () => { try { await api("/api/auth/start", {}); loadAccount(); } catch (e) { alert(e.message); } });
+$("accout").addEventListener("click", async () => { if (confirm("Выйти? Токен будет удалён с этой машины.")) { await api("/api/auth/logout", {}); loadAccount(); } });
+
+// ---------- журнал и вкладки ----------
+async function loadLog() {
+  const j = await api("/api/log?n=400"), b = $("logbox");
+  const atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
+  b.textContent = j.lines.join("\n");
+  if (atEnd) b.scrollTop = b.scrollHeight;
+}
+document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("click", () => {
+  tab = b.dataset.t;
+  document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("on", x === b));
+  $("tab-tree").style.display = tab === "tree" ? "" : "none";
+  $("tab-log").style.display = tab === "log" ? "" : "none";
+  $("tab-set").style.display = tab === "set" ? "" : "none";
+  $("tab-empty").style.display = tab === "empty" ? "" : "none";
+  $("tab-trash").style.display = tab === "trash" ? "" : "none";
+  $("tab-arch").style.display = tab === "arch" ? "" : "none";
+  if (tab === "arch") loadArchive();
+  if (tab === "trash") { loadTrash(); trImpPoll(); }
+  if (tab === "empty") loadEmpty();
+  if (tab === "set") loadSettings();
+  $("tab-acc").style.display = tab === "acc" ? "" : "none";
+  if (tab === "acc") loadAccount();
+  if (tab === "log") { loadLog().then(() => { $("logbox").scrollTop = 1e9; }); }
+}));
+let emptyTimer = null;
+async function loadEmpty() {
+  const j = await api("/api/empty"), box = $("emptylist");
+  clearTimeout(emptyTimer);
+  if (j.state === "running") { $("emptymsg").textContent = "Идёт поиск…"; emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500); return; }
+  $("emptymsg").textContent = j.state === "done" ? "Найдено папок: " + j.items.length : (j.state === "error" ? "Ошибка: " + j.error : "");
+  box.innerHTML = "";
+  for (const it of j.items) {
+    const cb = h("input", {type: "checkbox"}); cb.checked = true; cb.dataset.path = it.path;
+    box.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:6px 12px"}, cb,
+      h("span", {text: it.path + (it.nested ? " (+" + it.nested + " вложенных)" : "")}),
+      h("span", {class: "meta", text: it.cloud ? (it.local ? "облако и устройство" : "облако") : "только устройство"})));
+  }
+  $("emptydel").disabled = !j.items.length;
+}
+$("emptyscan").addEventListener("click", async () => { await api("/api/empty/scan", {}); loadEmpty(); });
+$("emptydel").addEventListener("click", async () => {
+  const paths = [...document.querySelectorAll("#emptylist input:checked")].map(x => x.dataset.path);
+  if (!paths.length || !confirm("Удалить пустых папок: " + paths.length + "?\nВ облаке они уйдут в корзину Диска, с устройства удалятся.")) return;
+  const r = await api("/api/empty/delete", {paths});
+  const bad = r.results.filter(x => !x.ok);
+  $("emptymsg").textContent = "Удалено: " + (r.results.length - bad.length) + (bad.length ? ", не удалось: " + bad.map(x => x.path + " (" + x.msg + ")").join("; ") : "");
+  loadEmpty();
+});
+// шапка, вкладки и панель кнопок остаются на месте при прокрутке списка: считаем высоты для sticky
+function layoutSticky() {
+  const hd = document.querySelector("header").offsetHeight, nv = document.querySelector("nav.tabs").offsetHeight;
+  const tb = document.querySelector("#tab-tree .xtool"), tbh = tb && tb.offsetParent ? tb.offsetHeight : 0;
+  const st = document.documentElement.style;
+  st.setProperty("--hh", hd + "px"); st.setProperty("--th", (hd + nv) + "px"); st.setProperty("--tt", (hd + nv + tbh + 8) + "px");
+}
+if (window.ResizeObserver) { const ro = new ResizeObserver(layoutSticky); for (const el of document.querySelectorAll("header, nav.tabs, #tab-tree .xtool")) ro.observe(el); }
+window.addEventListener("resize", layoutSticky); layoutSticky();
+let fsCur = null, fsDone = null, fsInside = false;
+const fsResult = () => fsCur ? (fsInside && $("fsin").checked ? fsCur.path.replace(/\/$/, "") + "/YandexDisk" : fsCur.path) : "";
+function fsRender() {
+  $("fspath").value = fsCur.path;
+  const L = $("fslist"); L.innerHTML = "";
+  for (const d of fsCur.dirs) L.append(h("div", {class: "xr", text: "📁 " + d, style: "cursor:pointer;padding:3px 6px",
+    on: {click: () => fsLoad(fsCur.path.replace(/\/$/, "") + "/" + d)}}));
+  if (!fsCur.dirs.length) L.append(h("div", {class: "meta", text: "Вложенных папок нет"}));
+  $("fsres").textContent = "Будет выбрано: " + fsResult() + (fsCur.writable ? "" : "  (нет прав на запись в эту папку)");
+  $("fsok").disabled = !fsCur.writable;
+}
+async function fsLoad(p) {
+  try { fsCur = await api("/api/fs?path=" + encodeURIComponent(p || "")); fsRender(); }
+  catch (e) { $("fsres").textContent = "Ошибка: " + e.message; }
+}
+function pickFolder(f, inp) {
+  fsInside = f.key === "mirror_root";
+  $("fsinlab").style.display = fsInside ? "" : "none";
+  let start = inp.value || "";
+  const m = start.match(/^(.*)\/YandexDisk\/?$/);
+  $("fsin").checked = fsInside && !!m;
+  if (m) start = m[1] || "/";
+  $("fstitle").textContent = "Выбор папки: " + f.label;
+  fsDone = v => { inp.value = v; };
+  $("fsbox").style.display = "";
+  fsLoad(start);
+}
+$("fsup").addEventListener("click", () => fsCur && fsCur.parent && fsLoad(fsCur.parent));
+$("fshome").addEventListener("click", () => fsLoad(""));
+$("fsgo").addEventListener("click", () => fsLoad($("fspath").value));
+$("fspath").addEventListener("keydown", e => { if (e.key === "Enter") fsLoad($("fspath").value); });
+$("fsin").addEventListener("change", () => fsCur && fsRender());
+$("fsnew").addEventListener("click", async () => {
+  const n = prompt("Имя новой папки в " + fsCur.path); if (!n) return;
+  try { fsCur = await api("/api/fs/mkdir", {parent: fsCur.path, name: n}); fsRender(); } catch (e) { $("fsres").textContent = "Ошибка: " + e.message; }
+});
+$("fsok").addEventListener("click", () => { fsDone(fsResult()); $("fsbox").style.display = "none"; });
+$("fscancel").addEventListener("click", () => { $("fsbox").style.display = "none"; });
+let setFields = [];
+async function loadSettings() {
+  const j = await api("/api/settings"), box = $("setbox"); setFields = j.fields; box.innerHTML = "";
+  $("setmsg").textContent = j.writable ? "Файл: " + j.config_path : "Файл настроек недоступен для записи: " + j.config_path;
+  for (const f of j.fields) {
+    let inp;
+    if (f.kind === "bool") { inp = h("input", {type: "checkbox"}); inp.checked = f.value === true || String(f.value).toLowerCase() === "true"; }
+    else if (f.kind.startsWith("enum:")) { inp = h("select"); for (const o of f.kind.split(":").slice(1)) inp.append(h("option", {value: o, text: o, selected: o === f.value})); }
+    else inp = h("input", {type: f.kind === "secret" ? "password" : "text", value: f.value, placeholder: f.kind === "secret" ? (f.set ? "задан, пусто: не менять" : "не задан") : ""});
+    inp.id = "f_" + f.key; inp.disabled = !!f.locked || !j.writable;
+    const pick = f.pick && j.writable ? h("button", {text: "Обзор…", on: {click: () => pickFolder(f, inp)}}) : null;
+    box.append(h("div", {class: "fld"}, h("label", {text: f.label + (f.restart ? " ⟳" : "")}), inp, pick,
+      f.locked ? h("small", {class: "lock", text: f.locked}) : (f.hint ? h("small", {text: f.hint}) : null)));
+  }
+}
+$("setsave").addEventListener("click", async () => {
+  const values = {};
+  for (const f of setFields) if (!f.locked) { const el = $("f_" + f.key); values[f.key] = el.type === "checkbox" ? String(el.checked) : el.value; }
+  let action;
+  const mf = setFields.find(f => f.key === "mirror_root");
+  if (mf && !mf.locked && values.mirror_root !== mf.value) {
+    if (confirm("Папка зеркала меняется:\n" + mf.value + "\n→ " + values.mirror_root + "\n\nПеренести содержимое по новому адресу?\nОК: перенести (демон на время переноса остановит загрузку и перезапустится).\nОтмена: другие варианты.")) action = "move";
+    else if (confirm("Не переносить?\nВ новой папке файлы будут скачаны заново. Старая папка останется на месте (удалишь вручную).\n\nОК: не переносить. Отмена: оставить прежнюю папку.")) action = "keep";
+    else delete values.mirror_root;
+  }
+  try {
+    const r = await api("/api/settings", {values, mirror_action: action});
+    if (r.moving) { $("setmsg").textContent = "Идёт перенос папки зеркала, следи за статусом сверху. После переноса демон перезапустится."; refreshStatus(); return; }
+    $("setmsg").textContent = r.changed.length ? "Сохранено: " + r.changed.join(", ") + (r.restart_required.length ? ". Для вступления в силу (⟳) нужен перезапуск демона: " + r.restart_required.join(", ") : ". Применено сразу.") : "Изменений нет.";
+    loadSettings();
+  } catch (e) { $("setmsg").textContent = "Ошибка: " + e.message; }
+});
+$("setrestart").addEventListener("click", async () => {
+  if (!confirm("Перезапустить демон? Текущие загрузки продолжатся с места остановки.")) return;
+  await api("/api/restart", {}).catch(() => {}); $("setmsg").textContent = "Перезапуск…"; setTimeout(() => location.reload(), 6000);
+});
+$("actlink").addEventListener("click", () => { actOpen = !actOpen; refreshStatus(); });
+$("rescan").addEventListener("click", async () => { await api("/api/rescan", {}); refreshStatus(); });
+
+go("/"); refreshStatus();
+setInterval(refreshStatus, 3000);
+setInterval(() => { if (tab === "tree") loadTree(false); else loadLog(); }, 8000);
+</script>
+</body>
+</html>

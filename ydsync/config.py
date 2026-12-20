@@ -1,0 +1,270 @@
+import os
+
+try:
+    import tomllib
+except ImportError:          # Python < 3.11 (Ubuntu 22.04 и др.)
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
+
+
+def _mini_toml(text):
+    """Запасной разбор плоского TOML (ключ = значение), если нет tomllib/tomli."""
+    out = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("["):
+            continue
+        if "=" not in line:
+            raise ValueError("config.toml, строка %d: ожидается ключ = значение" % n)
+        k, v = [x.strip() for x in line.split("=", 1)]
+        if v[:1] in "\"'":
+            q = v[0]
+            end = v.find(q, 1)
+            if end < 0:
+                raise ValueError("config.toml, строка %d: незакрытая строка" % n)
+            val = v[1:end]
+        else:
+            v = v.split("#", 1)[0].strip()
+            if v in ("true", "false"):
+                val = v == "true"
+            else:
+                try:
+                    val = int(v.replace("_", ""))
+                except ValueError:
+                    try:
+                        val = float(v)
+                    except ValueError:
+                        raise ValueError("config.toml, строка %d: непонятное значение %r" % (n, v))
+        out[k] = val
+    return out
+
+DEFAULTS = {
+    "token_file": "/config/token",
+    "state_dir": "/config",
+    "mirror_root": "/data/mirror",
+    "archive_root": "/data/archive",
+    "api_base": "https://cloud-api.yandex.net/v1/disk",
+    "oauth_base": "https://oauth.yandex.ru",
+    # ClientID приложения (не секрет): с ним вход работает без ввода ClientID на каждой машине
+    "oauth_client_id": "c6722307d1a74991addbefcb45913e1a",
+    # false: пароль приложения не используется вовсе (ни вшитый, ни из настроек); вход и обновление токена только через PKCE
+    "oauth_use_secret": True,
+    # скорость запросов к API (запросов/с); при 429 клиент сам снижает, потом плавно растит
+    "rps_start": 6.0,
+    "rps_max": 11.0,
+    "rps_min": 1.0,
+    "scan_workers": 8,
+    "download_workers": 4,
+    "poll_seconds": 30,
+    "full_scan_hours": 72,
+    "fail_attempts": 3,
+    "fail_retry_hours": 24,
+    "fast_recent": True,
+    "hot_days": 7,
+    # что делать с локальной копией, если файл удалили в облаке: archive | keep | delete
+    "on_remote_delete": "archive",
+    # что делать с локальной копией, если с папки сняли выбор: delete | archive | keep
+    "on_unselect": "delete",
+    # защита: больше стольких локальных удалений за один проход без --force не выполняем
+    "max_delete": 2000,
+    "archive_warn_files": 100,        # предупредить, если за сутки в архив ушло больше стольких файлов (0 = не предупреждать)
+    "archive_keep_days": 30,          # сколько дней хранить архив удалённого (0 = не чистить)
+    # выгрузка на Диск (двусторонняя синхронизация); по умолчанию выключена
+    "upload_enabled": False,
+    "upload_instant": True,           # следить за зеркалом через inotify и выгружать почти сразу
+    "trash_poll_minutes": 60,         # как часто читать корзину Диска, чтобы заметить удаления в облаке (0 = выкл)
+    "upload_workers": 2,
+    "upload_resume": True,            # эксперимент: после обрыва пробовать докачать выгрузку (Content-Range)
+    "upload_scan_minutes": 10,        # как часто искать изменения на NAS
+    "upload_grace_minutes": 10,       # файл должен отсутствовать на NAS столько времени, прежде чем удалить в облаке
+    "max_upload": 500,                # защита: больше столько новых/изменённых файлов за проход ждут подтверждения
+    "max_upload_delete": 50,          # защита: больше столько удалений в облаке за проход ждут подтверждения
+    "min_free_gb": 20,
+    # если файл уже лежит в зеркале без записи в базе и размер совпал, сверить md5 и принять
+    "adopt_existing": True,
+    # быстрое принятие: размер совпал и время изменения совпало с облачным (до 2 с), тогда файл принимается без
+    # чтения; если время не совпало, по-прежнему сверяется md5. Для папок, скачанных другой программой (rclone)
+    "adopt_fast": False,
+    "archive_scan": True,
+    "archive_hash_mbps": 20,
+    # файлы, уже лежащие на устройстве и совпадающие с облаком, принимаются под синхронизацию независимо от выгрузки
+    "adopt_local": True,
+    "adopt_local_hours": 6,
+    "adopt_hash_mbps": 50,
+    # сворачивать записи по файлам в запись на папку (папка станет тянуть и всё новое в ней): по умолчанию выключено
+    "selection_compact": False,
+    "log_level": "INFO",
+    # веб-интерфейс (встроен в демон); для доступа из сети поставь web_host = "0.0.0.0"
+    "web_enabled": True,
+    "web_host": "127.0.0.1",
+    "web_port": 8384,
+    "web_user": "admin",
+    "web_password": "",
+}
+
+
+def user_dirs():
+    """Каталоги обычной (не Docker) установки: настройки в ~/.config, база в ~/.local/share, зеркало в ~/YandexDisk."""
+    home = os.path.expanduser("~")
+    cfgd = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "ydsync")
+    data = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "ydsync")
+    return {"config_dir": cfgd, "state_dir": data, "mirror_root": os.path.join(home, "YandexDisk")}
+
+
+def default_config_path():
+    env = os.environ.get("YDSYNC_CONFIG")
+    if env:
+        return env
+    if os.path.exists("/config/config.toml") or os.path.exists("/.dockerenv"):
+        return "/config/config.toml"                       # контейнер Docker
+    return os.path.join(user_dirs()["config_dir"], "config.toml")
+
+
+def load(path):
+    cfg = dict(DEFAULTS)
+    cfg["_path"] = path
+    ud = user_dirs()
+    if path and os.path.abspath(path).startswith(ud["config_dir"] + os.sep):
+        # конфиг в ~/.config/ydsync: всё лежит в домашнем каталоге пользователя, под которым работает демон
+        cfg.update(token_file=os.path.join(ud["config_dir"], "token"), state_dir=ud["state_dir"],
+                   mirror_root=ud["mirror_root"], archive_root=os.path.join(ud["state_dir"], "archive"))
+    if path and os.path.exists(path):
+        with open(path, "rb") as f:
+            data = f.read()
+        if tomllib is not None:
+            cfg.update(tomllib.loads(data.decode("utf-8")))
+        else:
+            cfg.update(_mini_toml(data.decode("utf-8")))
+    # переменные окружения перекрывают конфиг (удобно для Docker: -e YDSYNC_WEB_PASSWORD=...)
+    for k, conv in (("web_host", str), ("web_port", int), ("web_user", str), ("web_password", str)):
+        v = os.environ.get("YDSYNC_" + k.upper())
+        if v:
+            cfg[k] = conv(v)
+    for k in ("on_remote_delete", "on_unselect"):
+        if cfg[k] not in ("archive", "keep", "delete"):
+            raise ValueError("%s: ожидается archive, keep или delete" % k)
+    return cfg
+
+
+# Что можно менять из интерфейса: (ключ, тип, подпись, нужен ли перезапуск, подсказка)
+EDITABLE = [
+    ("mirror_root", "path", "Папка зеркала", True,
+     "Файлы при смене не переносятся: перенеси папку сам до перезапуска, иначе всё скачается заново."),
+    ("archive_root", "path", "Папка архива удалённого", True, ""),
+    ("download_workers", "int:1:64", "Потоков загрузки", False, "Больше потоков не всегда быстрее: 8-16."),
+    ("scan_workers", "int:1:32", "Потоков обхода", False, ""),
+    ("rps_max", "float:1:30", "Потолок запросов к API, запр/с", False, "Выше ~11 Яндекс отвечает 429."),
+    ("poll_seconds", "int:5:3600", "Опрос изменений, с", False, ""),
+    ("full_scan_hours", "int:1:720", "Полный обход раз в, ч", False,
+     "Прерванный обход продолжается с того же места. Новые файлы подхватываются быстро и без него."),
+    ("fail_attempts", "int:1:20", "Попыток скачать файл до пометки ❌", False,
+     "После этого файл пробуется раз в сутки (или вручную: «Повторить скачивание»)."),
+    ("fail_retry_hours", "int:1:720", "Повтор неудавшихся файлов раз в, ч", False, ""),
+    ("adopt_fast", "bool", "Принимать существующие файлы по размеру и времени (без чтения)", False,
+     "Для папок, уже скачанных другой программой. Если время не совпало, файл всё равно сверяется по md5."),
+    ("adopt_local", "bool", "Принимать файлы на устройстве, совпадающие с облаком (даже при выключенной выгрузке)", False,
+     "Файл, который уже лежит в папке синхронизации и есть в облаке с тем же содержимым, становится синхронизируемым, ничего не выгружая."),
+    ("adopt_local_hours", "int:1:720", "Как часто искать такие файлы, ч", False, ""),
+    ("oauth_use_secret", "bool", "Использовать пароль приложения при входе", False, "Выключено: вход по ссылке и коду подтверждения (PKCE), токен обновляется без пароля. Нужно для проверки пакетов без секрета."),
+    ("adopt_hash_mbps", "int:0:2000", "Скорость чтения при сверке md5 таких файлов, МБ/с", False, "0: без ограничения."),
+    ("selection_compact", "bool", "Сворачивать выбор по файлам в выбор папки", False,
+     "Если все файлы папки в облаке уже выбраны, записи по файлам заменяются одной записью на папку. Минус: папка начнёт скачивать и всё новое, что в ней появится. Выключено: как у родного клиента."),
+    ("archive_scan", "bool", "Фоновый проход по архиву (индекс папок и md5 файлов)", False,
+     "Чтобы чужие файлы в архиве (например, от rclone) тоже попали в базу и находились при восстановлении. Выключение останавливает проход."),
+    ("archive_hash_mbps", "int:0:500", "Скорость чтения архива при подсчёте md5, МБ/с", False,
+     "0: md5 не считать, только индекс папок."),
+    ("fast_recent", "bool", "Быстро находить новые файлы (список последних загрузок)", False, ""),
+    ("on_remote_delete", "enum:archive:keep:delete", "Если файл удалили в облаке", False,
+     "archive: убрать в архив, keep: оставить, delete: удалить."),
+    ("on_unselect", "enum:delete:archive:keep", "Если сняли галочку", False, ""),
+    ("archive_warn_files", "int:0:10000000", "Предупреждать, если за сутки в архив ушло файлов больше", False,
+     "Плашка в интерфейсе и в трее, чтобы массовую потерю заметить, пока архив не очистился (0 = выкл)."),
+    ("archive_keep_days", "int:0:36500", "Хранить архив, дней (0 = всегда)", False,
+     "Папки архива старше этого срока удаляются раз в сутки."),
+    ("max_delete", "int:1:10000000", "Защита: макс. удалений за проход", False, ""),
+    ("upload_enabled", "bool", "Выгрузка изменений на Диск (двусторонняя синхронизация)", False,
+     "Файлы, изменённые или созданные на устройстве в выбранных папках, уходят в облако; удалённые на устройстве идут в корзину Диска."),
+    ("upload_resume", "bool", "Докачка выгрузки после обрыва (эксперимент)", False,
+     "Крупный файл после обрыва досылается с середины; если Яндекс не принял докачку или md5 не сошёлся, файл уходит заново."),
+    ("upload_instant", "bool", "Мгновенная выгрузка (слежение за папками через inotify)", False,
+     "Изменения на устройстве уходят в облако через несколько секунд; полный обход остаётся страховкой."),
+    ("trash_poll_minutes", "int:0:100000", "Чтение корзины Диска, минут (0 = выкл)", False,
+     "Так быстро замечаются файлы, удалённые в облаке, без полного обхода."),
+    ("max_upload", "int:1:10000000", "Защита: макс. новых/изменённых файлов за проход", False,
+     "Больше: ждёт подтверждения в веб-интерфейсе."),
+    ("max_upload_delete", "int:1:10000000", "Защита: макс. удалений в облаке за проход", False,
+     "Больше: ждёт подтверждения в веб-интерфейсе."),
+    ("min_free_gb", "int:0:100000", "Минимум свободного места, ГБ", False, ""),
+    ("web_host", "str", "Адрес веб-интерфейса", True, "127.0.0.1 только с этой машины, 0.0.0.0 из сети."),
+    ("web_port", "int:1:65535", "Порт веб-интерфейса", True, ""),
+    ("web_user", "str", "Логин", True, ""),
+    ("web_password", "secret", "Пароль (пусто: не менять)", True, ""),
+]
+
+
+def coerce(kind, v):
+    t = kind.split(":")
+    if t[0] == "int":
+        v = int(v)
+        if not int(t[1]) <= v <= int(t[2]):
+            raise ValueError("ожидается число от %s до %s" % (t[1], t[2]))
+    elif t[0] == "float":
+        v = float(v)
+        if not float(t[1]) <= v <= float(t[2]):
+            raise ValueError("ожидается число от %s до %s" % (t[1], t[2]))
+    elif t[0] == "bool":
+        if isinstance(v, str):
+            if v.strip().lower() not in ("true", "false", "1", "0", "yes", "no"):
+                raise ValueError("допустимо: true или false")
+            v = v.strip().lower() in ("true", "1", "yes")
+        else:
+            v = bool(v)
+    elif t[0] == "enum":
+        if v not in t[1:]:
+            raise ValueError("допустимо: " + ", ".join(t[1:]))
+    elif t[0] == "path":
+        v = str(v).strip()
+        if not v.startswith("/") or ".." in v.split("/"):
+            raise ValueError("нужен абсолютный путь")
+    else:
+        v = str(v).strip()
+        if "\n" in v or '"' in v:
+            raise ValueError("недопустимые символы")
+    return v
+
+
+def _fmt(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return '"%s"' % str(v).replace("\\", "\\\\")
+
+
+def update_file(path, changes):
+    """Меняет значения в config.toml, сохраняя комментарии и остальные строки; новые ключи добавляет в конец."""
+    import re
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    left = dict(changes)
+    for i, line in enumerate(lines):
+        m = re.match(r"^\s*([A-Za-z_]+)\s*=", line)
+        if m and m.group(1) in left:
+            k = m.group(1)
+            tail = ""
+            c = re.search(r"\s+#.*$", line[m.end():])
+            if c and '"' not in c.group(0):
+                tail = c.group(0)
+            lines[i] = "%s = %s%s" % (k, _fmt(left.pop(k)), tail)
+    for k, v in left.items():
+        lines.append("%s = %s" % (k, _fmt(v)))
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)

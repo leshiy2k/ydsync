@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ydsync
+Exec=ydsync-tray --minimized
+Icon=ydsync
+X-GNOME-Autostart-enabled=true
+Terminal=false

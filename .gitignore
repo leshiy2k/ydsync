@@ -1,0 +1,7 @@
+ydsync/_secret.py
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.zip
+site/

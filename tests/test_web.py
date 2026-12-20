@@ -1,0 +1,587 @@
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from test_sync import Base          # noqa: E402
+from ydsync import config as cfgmod  # noqa: E402
+from ydsync import web              # noqa: E402
+
+
+class TestWeb(Base):
+    def setUp(self):
+        super().setUp()
+        import logging
+        logging.getLogger("ydsync").setLevel(logging.INFO)
+        self.fake.put("/a/f1.txt", b"one")
+        self.fake.put("/a/sub/f2.txt", b"two" * 1000)
+        self.fake.put("/a/sub/deep/f3.txt", b"three")
+        self.fake.put("/b/g.txt", b"nope")
+        self.cfg.update(web_host="127.0.0.1", web_port=0, poll_seconds=1)
+        self.srv, self.app = web.start(self.cfg, self.eng, self.db, self.sel, self.eng.api)
+        self.url = "http://127.0.0.1:%d" % self.srv.server_address[1]
+
+    def tearDown(self):
+        self.srv.shutdown()
+        super().tearDown()
+
+    def get(self, path):
+        with urllib.request.urlopen(self.url + path) as r:
+            return json.loads(r.read())
+
+    def post(self, path, body=None, hdr=True):
+        req = urllib.request.Request(self.url + path, json.dumps(body or {}).encode(), method="POST",
+                                     headers={"X-YD": "1"} if hdr else {})
+        with urllib.request.urlopen(req) as r:
+            return json.loads(r.read())
+
+    def names(self, path):
+        return {e["name"]: e for e in self.get("/api/tree?path=" + urllib.request.quote(path))["items"]}
+
+    def test_page_and_tree_from_cloud(self):
+        with urllib.request.urlopen(self.url + "/") as r:
+            self.assertIn("ydsync", r.read().decode())
+        root = self.names("/")
+        self.assertEqual(set(root), {"a", "b"})
+        self.assertFalse(root["a"]["selected"])
+        self.assertEqual(self.get("/api/tree?path=/")["source"], "cloud")
+
+    def test_select_semantics(self):
+        self.post("/api/select", {"path": "/a", "selected": True})
+        a = self.names("/")["a"]
+        self.assertTrue(a["selected"])
+        sub = self.names("/a")["sub"]
+        self.assertTrue(sub["selected"])               # наследуется
+        self.post("/api/select", {"path": "/a/sub", "selected": False})
+        self.assertTrue(self.names("/")["a"]["partial"])   # внутри есть исключение
+        self.assertFalse(self.names("/a")["sub"]["selected"])
+        # выбор родителя снимает правила внутри
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.assertTrue(self.names("/a")["sub"]["selected"])
+        self.assertEqual(self.sel.rules, [("/a", True)])
+        # снять выбор: правило убирается совсем
+        self.post("/api/select", {"path": "/a", "selected": False})
+        self.assertEqual(self.sel.rules, [])
+
+    def test_unselect_frees_local_immediately(self):
+        """«Оставить только в облаке»: файлы убираются сразу, не дожидаясь конца цикла."""
+        import os, time
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.assertTrue(self.eng.cycle(full=True))
+        lp = self.eng.local_path("/a/f1.txt")
+        self.assertTrue(os.path.exists(lp))
+        self.eng.in_cycle = True                       # как будто идёт долгий обход
+        self.post("/api/select", {"path": "/a", "selected": False})
+        lp2 = self.eng.local_path("/a/sub/f2.txt")
+        for _ in range(100):
+            if not os.path.exists(lp) and not os.path.exists(lp2):
+                break
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(lp))
+        self.assertFalse(os.path.exists(self.eng.local_path("/a/sub/f2.txt")))
+        self.eng.in_cycle = False
+
+    def test_failed_file_shows_in_tree_and_status(self):
+        import time
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.assertTrue(self.eng.cycle(full=True))
+        self.eng.db.fail_put("/a/f1.txt", 19, time.time(), time.time() + 86400, "не удалось скачать")
+        os.remove(self.eng.local_path("/a/f1.txt"))
+        self.eng.db.local_del("/a/f1.txt") if hasattr(self.eng.db, "local_del") else None
+        self.app.cache.clear()
+        t = self.get("/api/tree?path=/a")
+        e = [x for x in t["items"] if x["name"] == "f1.txt"][0]
+        self.assertTrue(e.get("fail"), e)
+        self.assertTrue(e["fail"]["dead"])
+        self.assertEqual(self.get("/api/status")["failed"], 1)
+
+    def test_status_reports_disk_version(self):
+        from ydsync import __version__
+        s = self.get("/api/status")
+        self.assertEqual(s["disk_version"], __version__)
+        self.app._dv = (time.time(), "9.9.9")
+        self.assertEqual(self.get("/api/status")["disk_version"], "9.9.9")
+
+    def test_select_root_rejected_and_csrf(self):
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            self.post("/api/select", {"path": "/", "selected": True})
+        self.assertEqual(c.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            self.post("/api/select", {"path": "/a", "selected": True}, hdr=False)
+        self.assertEqual(c.exception.code, 403)
+        self.assertEqual(self.sel.rules, [])
+
+    def test_pin(self):
+        self.post("/api/pin", {"path": "/b", "pinned": True})
+        b = self.names("/")["b"]
+        self.assertTrue(b["pinned"] and b["pin_own"] and not b["selected"])
+        self.assertTrue(self.names("/b")["g.txt"]["pinned"])
+        self.post("/api/pin", {"path": "/b", "pinned": False})
+        self.assertFalse(self.names("/")["b"]["pinned"])
+
+    def test_daemon_reacts_to_web(self):
+        th = threading.Thread(target=self.eng.daemon, daemon=True)
+        th.start()
+        self.post("/api/select", {"path": "/a", "selected": True})
+        deadline = time.time() + 20
+        while time.time() < deadline and len(self.tree()) < 3:
+            time.sleep(0.2)
+        self.assertEqual(self.tree(), {"/a/f1.txt", "/a/sub/f2.txt", "/a/sub/deep/f3.txt"})
+        # после обхода папка читается из индекса и показывает скачанное
+        a = self.names("/")["a"]
+        self.assertEqual(self.get("/api/tree?path=/a")["source"], "index")
+        deadline = time.time() + 10
+        while time.time() < deadline and self.names("/")["a"].get("local_files") != 3:
+            time.sleep(0.2)
+        a = self.names("/")["a"]
+        self.assertEqual((a["files"], a["local_files"]), (3, 3))
+        self.assertTrue(self.names("/a")["f1.txt"]["downloaded"])
+        # снятие выбора из веба удаляет копии
+        self.post("/api/select", {"path": "/a/sub", "selected": False})
+        deadline = time.time() + 20
+        while time.time() < deadline and len(self.tree()) > 1:
+            time.sleep(0.2)
+        self.assertEqual(self.tree(), {"/a/f1.txt"})
+        st = self.get("/api/status")
+        self.assertIn(st["phase"], ("ожидание", "проверка", "обход облака", "загрузка", "очистка"))
+        self.assertEqual(st["version"], web.__version__)
+        self.assertFalse(st["no_login"])
+        self.assertIsInstance(st["active"], list)
+        self.assertTrue(any("снят выбор" in l for l in self.get("/api/log")["lines"]))
+
+    def test_settings(self):
+        cp = os.path.join(self.tmp, "config.toml")
+        with open(cp, "w", encoding="utf-8") as f:
+            f.write('# комментарий\ndownload_workers = 3  # потоки\nmirror_root = "/x"\n')
+        self.app.config_path = cp
+        st = self.get("/api/settings")
+        self.assertTrue(st["writable"])
+        self.assertNotIn("web_password", [f["value"] for f in st["fields"] if f["kind"] == "secret" and f["value"]])
+        r = self.post("/api/settings", {"values": {"download_workers": "12", "mirror_root": "/new/place",
+                                                    "web_password": "", "on_unselect": "archive"},
+                                  "mirror_action": "keep"})
+        self.assertEqual(r["restart_required"], ["mirror_root"])
+        self.assertEqual(self.cfg["download_workers"], 12)
+        self.assertEqual(self.cfg["on_unselect"], "archive")
+        self.post("/api/settings", {"values": {"upload_enabled": "true"}})
+        self.assertIs(self.cfg["upload_enabled"], True)
+        self.assertIn("upload_enabled = true", open(cp, encoding="utf-8").read())
+        st = self.get("/api/status")
+        self.assertTrue(st["upload"]["enabled"])
+        self.post("/api/up_confirm", {"what": "restore"})
+        self.post("/api/settings", {"values": {"upload_enabled": "false"}})
+        txt = open(cp, encoding="utf-8").read()
+        self.assertIn("# комментарий", txt)
+        self.assertIn("download_workers = 12  # потоки", txt)
+        self.assertIn('mirror_root = "/new/place"', txt)
+        self.assertIn('on_unselect = "archive"', txt)
+        self.assertEqual(self.cfg["mirror_root"], self.cfg["mirror_root"])
+        for bad in ({"download_workers": "0"}, {"on_unselect": "boom"}, {"mirror_root": "rel/../x"},
+                    {"nope": "1"}, {"web_port": "abc"}):
+            with self.assertRaises(urllib.error.HTTPError) as c:
+                self.post("/api/settings", {"values": bad})
+            self.assertEqual(c.exception.code, 400)
+
+    def test_big_delete_needs_confirmation(self):
+        for i in range(6):
+            self.fake.put("/c/f%d.txt" % i, b"x%d" % i)
+        self.cfg["max_delete"] = 3
+        self.rules("+ /c\n")
+        self.assertTrue(self.eng.cycle(full=True))
+        self.assertEqual(len(self.tree()), 6)
+        self.post("/api/select", {"path": "/c", "selected": False})
+        self.eng.cycle(full=False)
+        self.assertEqual(len(self.tree()), 6)
+        self.assertEqual(self.get("/api/status")["blocked_delete"], 6)
+        self.eng.allow_big_delete()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.tree(), set())
+        self.assertEqual(self.get("/api/status")["blocked_delete"], 0)
+
+
+class TestOpen(TestWeb):
+    def wait_job(self, jid, states=("done", "error", "cancelled")):
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            j = [x for x in self.get("/api/jobs")["jobs"] if x["id"] == jid][0]
+            if j["state"] in states:
+                return j
+            time.sleep(0.1)
+        self.fail("задание не завершилось")
+
+    def test_open_downloads_into_mirror_and_marks_synced(self):
+        data = bytes(range(256)) * 12000
+        self.fake.put("/a/doc.bin", data)
+        jid = self.post("/api/open", {"path": "/a/doc.bin"})["id"]
+        j = self.wait_job(jid)
+        self.assertEqual((j["state"], j["done"], j["size"]), ("done", len(data), len(data)))
+        self.assertEqual(j["local"], self.m("/a/doc.bin"))          # лёг туда, где лежит при синхронизации
+        self.assertEqual(self.tree(), {"/a/doc.bin"})
+        self.assertIsNotNone(self.db.local_get("/a/doc.bin"))       # помечен как синхронизированный
+        self.assertTrue(self.eng.wanted("/a/doc.bin"))              # и стоит на синхронизации
+        self.assertEqual(self.fake.uploads, [])
+        with urllib.request.urlopen(self.url + "/api/file?path=/a/doc.bin") as r:
+            self.assertEqual(r.read(), data)
+            self.assertIn("inline", r.headers["Content-Disposition"])
+        req = urllib.request.Request(self.url + "/api/file?path=/a/doc.bin&dl=1", headers={"Range": "bytes=10-19"})
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual((r.status, r.read()), (206, data[10:20]))
+            self.assertIn("attachment", r.headers["Content-Disposition"])
+        n = self.fake.requests
+        jid2 = self.post("/api/open", {"path": "/a/doc.bin"})["id"]
+        self.assertEqual(self.wait_job(jid2)["state"], "done")     # повторно из зеркала
+        self.assertLessEqual(self.fake.requests - n, 3)
+
+    def test_active_content_is_served_only_as_download(self):
+        """html/svg из облака открываются в origin интерфейса: отдаём только как скачивание и с nosniff."""
+        for name, body in (("evil.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>"),
+                           ("page.html", b"<html><script>1</script></html>")):
+            self.fake.put("/a/" + name, body)
+            jid = self.post("/api/open", {"path": "/a/" + name})["id"]
+            self.assertEqual(self.wait_job(jid)["state"], "done")
+            with urllib.request.urlopen(self.url + "/api/file?path=/a/" + name) as r:
+                self.assertEqual(r.read(), body)
+                self.assertIn("attachment", r.headers["Content-Disposition"])
+                self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
+
+    def test_opened_file_survives_cycles_with_upload_on(self):
+        self.fake.put("/a/keep.bin", b"k" * 5000)
+        self.cfg.update(upload_enabled=True, upload_grace_minutes=0, upload_scan_minutes=0)
+        self.wait_job(self.post("/api/open", {"path": "/a/keep.bin"})["id"])
+        for _ in range(2):
+            self.eng.interrupt.clear()
+            self.eng.cycle(full=True)
+        self.assertEqual(open(self.m("/a/keep.bin"), "rb").read(), b"k" * 5000)
+        self.assertEqual(self.fake.uploads, [])
+        self.assertEqual(self.fake.trashed, [])
+        self.assertEqual(self.eng.errors, 0)
+
+    def test_open_uses_mirror_when_synced(self):
+        self.fake.put("/a/f.txt", b"hello")
+        self.rules("+ /a\n")
+        self.assertTrue(self.eng.cycle(full=True))
+        j = self.wait_job(self.post("/api/open", {"path": "/a/f.txt"})["id"])
+        self.assertEqual(j["local"], self.m("/a/f.txt"))
+
+    def test_cancel_leaves_no_partial(self):
+        self.fake.put("/a/big.bin", b"z" * 3_000_000)
+        job = {"cancel": threading.Event(), "size": 0, "done": 0}
+        job["cancel"].set()
+        from ydsync.api import Cancelled
+        with self.assertRaises(Cancelled):
+            self.eng.fetch_for_open("/a/big.bin", job)
+        left = [f for d, _, fs in os.walk(self.cfg["mirror_root"]) for f in fs]
+        self.assertEqual(left, [])
+        self.assertIsNone(self.eng.locate("/a/big.bin"))
+        self.assertFalse(self.eng.wanted("/a/big.bin"))
+
+    def test_open_missing_file_error_and_dir_rejected(self):
+        j = self.wait_job(self.post("/api/open", {"path": "/a"})["id"])
+        self.assertEqual(j["state"], "error")
+        j = self.wait_job(self.post("/api/open", {"path": "/nope.txt"})["id"])
+        self.assertEqual(j["state"], "error")
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            self.get("/api/file?path=/a/f1.txt")
+        self.assertEqual(c.exception.code, 404)
+
+
+class TestActive(Base):
+    def test_active_reports_path_and_progress(self):
+        import threading
+        from ydsync.api import Api
+        self.fake.put("/z/big.bin", b"b" * 2_000_000)
+        self.rules("+ /z\n")
+        seen = []
+        orig = Api.fetch
+
+        def spy(href, tmp, size, progress=None, cancel=None):
+            r = orig(href, tmp, size, progress=progress, cancel=cancel)
+            seen.append({k: dict(v) for k, v in self.eng.active.items()})
+            return r
+        Api.fetch = staticmethod(spy)
+        try:
+            self.assertTrue(self.eng.cycle(full=True))
+        finally:
+            Api.fetch = staticmethod(orig)
+        self.assertEqual(list(seen[0]), ["/z/big.bin"])
+        self.assertEqual(seen[0]["/z/big.bin"]["done"], 2_000_000)
+        self.assertEqual(self.eng.active, {})
+
+
+class TestInterrupt(Base):
+    def test_interrupt_skips_queue(self):
+        for i in range(5):
+            self.fake.put("/z/f%d.txt" % i, b"x")
+        self.rules("+ /z\n")
+        self.eng.interrupt.set()
+        self.assertFalse(self.eng.cycle(full=True))
+        self.assertEqual(self.tree(), set())
+        self.eng.interrupt.clear()
+        self.assertTrue(self.eng.cycle(full=True))
+        self.assertEqual(len(self.tree()), 5)
+
+
+class TestAuthAndConfig(unittest.TestCase):
+    def test_basic_auth(self):
+        class A:
+            pass
+        h = web.make_handler(A(), "admin", "pw")
+        self.assertTrue(h)
+
+    def test_mini_toml(self):
+        d = cfgmod._mini_toml('a = 1\nb = 2.5\nc = "x y" # c\nd = true\n# z\n[sec]\ne = \'q\'\n')
+        self.assertEqual(d, {"a": 1, "b": 2.5, "c": "x y", "d": True, "e": "q"})
+        self.assertEqual(cfgmod._mini_toml('s = "a#b"'), {"s": "a#b"})
+
+
+class TestWebHistorySearchTrash(TestWeb):
+    def test_history_search_index_trash(self):
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        h = self.get("/api/history?path=/a")["items"]
+        self.assertTrue(any(x["kind"] == "скачан" and x["path"] == "/a/f1.txt" for x in h))
+        self.fake.put("/Прошивки/Файл_Тест.zip", b"z")
+        # поиск до индексации: нашёл только прочитанное; кириллица без учёта регистра
+        r = self.get("/api/search?q=f1")
+        self.assertEqual([x["path"] for x in r["items"]], ["/a/f1.txt"])
+        self.assertGreater(r["unscanned"], 0)
+        self.post("/api/index_all")
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        r = self.get("/api/search?q=" + urllib.request.quote("файл_тест"))
+        self.assertEqual([x["path"] for x in r["items"]], ["/Прошивки/Файл_Тест.zip"])
+        self.assertEqual(r["items"][0]["folder"], "/Прошивки")
+        self.assertEqual(r["unscanned"], 0)
+        self.assertEqual(self.eng.index_state, "done")
+        with self.assertRaises(urllib.error.HTTPError):
+            self.get("/api/search?q=a")
+        # корзина: удалить в облаке, найти в списке, восстановить
+        self.fake.trash_delete("/b/g.txt")
+        tr = self.get("/api/trash")["items"]
+        self.assertEqual(tr[0]["origin"], "/b/g.txt")
+        res = self.post("/api/trash/restore", {"ids": [tr[0]["id"]]})
+        self.assertTrue(res["results"][0]["ok"], res)
+        self.assertIn("/b/g.txt", self.fake.files)
+        self.fake.trash_delete("/b/g.txt")
+        tr = self.get("/api/trash")["items"]
+        res = self.post("/api/trash/purge", {"ids": [tr[0]["id"]]})
+        self.assertTrue(res["results"][0]["ok"], res)
+        self.assertEqual(self.get("/api/trash")["items"], [])
+
+
+class TestTrashBrowse(TestWeb):
+    def raw(self, path):
+        with urllib.request.urlopen(self.url + path) as r:
+            return r.read()
+
+    def test_browse_trash_folder_and_open_files(self):
+        import hashlib
+        self.fake.put("/t/one.bin", b"ONE-DATA")
+        self.fake.put("/t/sub/two.bin", b"TWO")
+        self.fake.trash_delete("/t")
+        top = self.get("/api/trash")["items"]
+        d = next(i for i in top if i["name"] == "t")
+        self.assertEqual((d["type"], d["top"], d["origin"]), ("dir", True, "/t"))
+        q = "/api/trash?path=" + urllib.parse.quote(d["id"]) + "&origin=" + urllib.parse.quote(d["origin"])
+        kids = {i["name"]: i for i in self.get(q)["items"]}
+        self.assertEqual(set(kids), {"one.bin", "sub"})
+        self.assertEqual(kids["one.bin"]["origin"], "/t/one.bin")
+        self.assertFalse(kids["one.bin"]["top"])
+        self.assertIsNone(kids["one.bin"]["arch"])                       # у нас такого файла нет
+        self.assertEqual(self.raw("/api/trash/open?path=" + urllib.parse.quote(kids["one.bin"]["id"])), b"ONE-DATA")
+        sub = self.get("/api/trash?path=" + urllib.parse.quote(kids["sub"]["id"]) + "&origin=/t/sub")["items"]
+        self.assertEqual([i["name"] for i in sub], ["two.bin"])
+        # копия появилась в архиве: статус меняется, файл открывается из архива
+        ap = os.path.join(self.eng.archive_root, "2026-12-18", "t", "one.bin")
+        os.makedirs(os.path.dirname(ap), exist_ok=True)
+        open(ap, "wb").write(b"ONE-DATA")
+        self.db.arch_put(ap, "/t/one.bin", hashlib.md5(b"ONE-DATA").hexdigest(), 8, os.stat(ap).st_mtime)
+        kids = {i["name"]: i for i in self.get(q)["items"]}
+        self.assertEqual(kids["one.bin"]["arch"], "2026-12-18/t/one.bin")
+        self.assertEqual(self.raw("/api/archive/file?rel=" + urllib.parse.quote(kids["one.bin"]["arch"])), b"ONE-DATA")
+
+    def test_archive_file_rejects_escape(self):
+        for rel in ("../x", "2026-12-18"):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.raw("/api/archive/file?rel=" + urllib.parse.quote(rel))
+
+
+class TestTrashPaging(TestWeb):
+    def test_trash_is_listed_by_pages_of_100(self):
+        for i in range(120):
+            self.fake.put("/many/f%03d.txt" % i, b"x")
+            self.fake.trash_delete("/many/f%03d.txt" % i)
+        r = self.get("/api/trash")
+        self.assertEqual((len(r["items"]), r["total"], r["next"]), (100, 120, 100))
+        r2 = self.get("/api/trash?offset=100")
+        self.assertEqual((len(r2["items"]), r2["total"], r2["next"]), (20, 120, None))
+        self.assertEqual(len({i["id"] for i in r["items"]} | {i["id"] for i in r2["items"]}), 120)
+
+
+class TestLimiterPriority(unittest.TestCase):
+    def test_web_thread_does_not_wait_behind_background_queue(self):
+        from ydsync.api import RateLimiter
+        lim = RateLimiter(10.0, 1.0, 10.0)
+        lim._next = time.monotonic() + 30            # фоновая очередь расписана на 30 с вперёд
+        t0 = time.monotonic()
+        lim.tl.prio = True
+        lim.acquire()
+        self.assertLess(time.monotonic() - t0, 1.0)
+        done = []
+        lim.tl.prio = False
+        self.assertGreater(lim._next, time.monotonic() + 29)   # а общая очередь не потеряла своё место
+
+
+class TestFolderState(TestWeb):
+    def test_folder_state_counts_unscanned_and_pending_upload(self):
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        a = self.names("/")["a"]
+        self.assertEqual(a["unscanned"], 0)
+        self.assertEqual(a["pend_up"], 0)
+        # новый файл на NAS, выгрузка заблокирована лимитом: папка должна показывать «ждёт выгрузки»
+        self.cfg.update(upload_enabled=True, max_upload=0, upload_grace_minutes=0)
+        with open(os.path.join(self.cfg["mirror_root"], "a", "sub", "new.bin"), "wb") as f:
+            f.write(b"n")
+        self.eng.up.run()
+        self.app.cache.clear()
+        self.assertEqual(self.names("/")["a"]["pend_up"], 1)
+        self.assertEqual(self.names("/a")["sub"]["pend_up"], 1)
+        # непрочитанная выбранная подпапка: ждёт скачивания
+        self.db.put_nodes([("/a/ghost", "/a", "dir", None, None, None)])
+        self.app.cache.clear()
+        self.assertEqual(self.names("/")["a"]["unscanned"], 1)
+
+    def test_partial_folder_is_complete(self):
+        """Выбран один файл из папки и он скачан: папка «частично», но ждать нечего (wanted_left = 0)."""
+        self.post("/api/select", {"path": "/a/f1.txt", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        self.app.cache.clear()
+        a = self.names("/")["a"]
+        self.assertTrue(a["partial"])
+        self.assertEqual((a["wanted_files"], a["wanted_left"]), (1, 0))
+
+    def test_fs_browse_and_mkdir(self):
+        import tempfile
+        base = tempfile.mkdtemp()
+        os.makedirs(os.path.join(base, "Alpha"))
+        os.makedirs(os.path.join(base, ".hidden"))
+        j = self.get("/api/fs?path=" + base)
+        self.assertEqual(j["path"], base)
+        self.assertEqual(j["dirs"], ["Alpha"])
+        self.assertTrue(j["writable"])
+        # несуществующий путь: ближайший существующий родитель
+        self.assertEqual(self.get("/api/fs?path=" + base + "/no/such")["path"], base)
+        j = self.post("/api/fs/mkdir", {"parent": base, "name": "YandexDisk"})
+        self.assertEqual(j["path"], os.path.join(base, "YandexDisk"))
+        self.assertIn("YandexDisk", self.get("/api/fs?path=" + base)["dirs"])
+        with self.assertRaises(Exception):
+            self.post("/api/fs/mkdir", {"parent": base, "name": "a/b"})
+
+    def test_user_defaults_in_home_config(self):
+        from ydsync import config as cfgmod
+        import tempfile
+        home = tempfile.mkdtemp()
+        old = os.environ.get("HOME"), os.environ.pop("XDG_CONFIG_HOME", None), os.environ.pop("XDG_DATA_HOME", None)
+        os.environ["HOME"] = home
+        try:
+            p = os.path.join(home, ".config", "ydsync", "config.toml")
+            c = cfgmod.load(p)
+            self.assertEqual(c["mirror_root"], os.path.join(home, "YandexDisk"))
+            self.assertEqual(c["state_dir"], os.path.join(home, ".local", "share", "ydsync"))
+            cfgmod.update_file(p, {"mirror_root": "/x/YandexDisk"})      # каталог конфига создаётся сам
+            self.assertEqual(cfgmod.load(p)["mirror_root"], "/x/YandexDisk")
+            os.environ.pop("YDSYNC_CONFIG", None)
+            self.assertEqual(cfgmod.default_config_path().endswith(".config/ydsync/config.toml"),
+                             not os.path.exists("/.dockerenv") and not os.path.exists("/config/config.toml"))
+        finally:
+            if old[0] is not None:
+                os.environ["HOME"] = old[0]
+
+    def test_public_links_marked_and_removed(self):
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.fake.public["/a/f1.txt"] = "https://yadi.sk/d/ext1"          # ссылка создана снаружи (сайт, другое устройство)
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        self.app.cache.clear()
+        self.assertTrue(self.names("/a")["f1.txt"]["public"])
+        self.assertFalse(self.names("/a")["sub"]["public"])
+        # ссылка из программы помечает папку сразу
+        self.post("/api/link", {"path": "/a/sub"})
+        self.app.cache.clear()
+        self.assertTrue(self.names("/a")["sub"]["public"])
+        r = self.post("/api/unlink", {"paths": ["/a/f1.txt", "/a/sub"]})
+        self.assertEqual(sorted(r["done"]), ["/a/f1.txt", "/a/sub"])
+        self.assertEqual(self.fake.public, {})
+        self.app.cache.clear()
+        self.assertFalse(self.names("/a")["f1.txt"]["public"])
+        # после повторного обхода метка не возвращается
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        self.app.cache.clear()
+        self.assertFalse(self.names("/a")["f1.txt"]["public"])
+        # а если ссылку убрали снаружи, метка исчезает после обхода
+        self.fake.public["/a/f1.txt"] = "https://yadi.sk/d/ext2"
+        self.eng.interrupt.clear(); self.eng.cycle(full=True); self.app.cache.clear()
+        self.assertTrue(self.names("/a")["f1.txt"]["public"])
+        self.fake.public.clear()
+        self.eng.interrupt.clear(); self.eng.cycle(full=True); self.app.cache.clear()
+        self.assertFalse(self.names("/a")["f1.txt"]["public"])
+
+    def test_upload_endpoint(self):
+        import urllib.request
+        data = b"payload" * 1000
+        req = urllib.request.Request(self.url + "/api/upload?path=/a&name=" + urllib.parse.quote("файл.bin"),
+                                     data=data, method="POST", headers={"X-YD": "1"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            j = json.loads(r.read())
+        self.assertEqual(j["name"], "файл.bin")
+        from ydsync import fileops
+        fileops.wait_uploads(self.eng)
+        self.assertEqual(self.fake.files["/a/файл.bin"], data)
+        self.assertEqual(open(os.path.join(self.cfg["mirror_root"], "a", "файл.bin"), "rb").read(), data)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+
+class TestFailedList(TestWeb):
+    def test_failed_list_and_retry_all(self):
+        lim = int(self.cfg["fail_attempts"])
+        self.db.fail_put("/a/x.txt", lim, 1.0, 2e12, "HTTP Error 503")
+        self.db.fail_put("/a/y.txt", 1, 1.0, 2e12, "ещё пробуем")        # попытки не исчерпаны: не в списке
+        d = self.get("/api/failed")
+        self.assertEqual(d["total"], 1)
+        self.assertEqual([i["path"] for i in d["items"]], ["/a/x.txt"])
+        self.assertEqual(d["items"][0]["err"], "HTTP Error 503")
+        self.post("/api/retry", {"paths": ["/"]})
+        self.assertEqual(self.get("/api/failed")["total"], 0)
+
+
+class TestRereadApi(TestWeb):
+    def test_reread_endpoint_queues_task(self):
+        r = self.post("/api/reread", {"path": "/a"})
+        self.assertEqual(r["queued"], "/a")
+        self.assertEqual(self.eng.prio_status()[0]["mode"], "reread")
+
+
+class TestThreadsDump(TestWeb):
+    def test_threads_endpoint_lists_stacks(self):
+        d = self.get("/api/threads")
+        self.assertTrue(d["threads"])
+        self.assertTrue(all(t["stack"] for t in d["threads"]))

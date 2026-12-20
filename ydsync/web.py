@@ -1,0 +1,1210 @@
+"""Веб-интерфейс ydsync. Встроен в демон, только стандартная библиотека.
+
+Страница (webui.html) ходит в JSON API:
+  GET  /api/tree?path=/папка     содержимое папки с состоянием выбора/закрепления/скачивания
+  GET  /api/status               состояние демона, скорость, итоги
+  GET  /api/log                  последние строки журнала
+  POST /api/select  {path, selected}   поставить/снять синхронизацию (как галочка в клиенте Windows)
+  POST /api/pin     {path, pinned}     закрепить («всегда скачано») / снять закрепление
+  POST /api/rescan                     полный обход сейчас
+  POST /api/held_remote                удалить с устройства (delete=true) или оставить файлы, удалённые в облаке и задержанные защитой
+  GET  /api/archive?rel=               содержимое локального архива (archive_root)
+  POST /api/archive/restore            вернуть файлы из архива на устройство (rels)
+  GET  /api/trash_import               состояние сохранения корзины в архив
+  POST /api/trash_import               action: scan | download | stop
+  POST /api/archive/purge              удалить записи архива навсегда (rels)
+  POST /api/confirm_delete             разрешить массовое удаление, остановленное защитой max_delete
+Все POST требуют заголовок X-YD (защита от запросов с чужих сайтов).
+"""
+import base64
+import collections
+import hmac
+import mimetypes
+import uuid
+from urllib.parse import quote
+import json
+import logging
+import os
+import posixpath
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__
+from . import config as cfgmod
+from . import mover
+from .auth import AuthError
+from .db import sub_range
+from .selection import norm
+from .api import Cancelled
+
+log = logging.getLogger("ydsync.web")
+PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webui.html")
+ACTIVE_TYPES = {"text/html", "image/svg+xml", "application/xhtml+xml", "application/xml", "text/xml", "application/x-shockwave-flash"}
+
+
+class LogRing(logging.Handler):
+    def __init__(self, n=600):
+        super().__init__()
+        self.buf = collections.deque(maxlen=n)
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+
+    def emit(self, rec):
+        try:
+            self.buf.append(self.format(rec))
+        except Exception:
+            pass
+
+
+class App:
+    CACHE_TTL = 300
+    TOTALS_TTL = 30
+
+    def __init__(self, cfg, eng, db, sel, api):
+        self.cfg, self.eng, self.db, self.sel, self.api = cfg, eng, db, sel, api
+        self.lock = threading.Lock()
+        self.cache = {}
+        self._dcache = {}
+        self._wcache, self._wbusy = {}, set()
+        self.ring = LogRing()
+        logging.getLogger("ydsync").addHandler(self.ring)
+        self._speed = collections.deque()
+        self._tot = (0.0, None)
+        self._tot_busy = False
+        self.jobs = {}
+        self.empty_state = {"state": "idle", "items": []}
+        self.auth_state = {"state": "idle"}
+        self._who = (0.0, "", None)
+        self.restart_fn = lambda: os._exit(3)      # демон поднимет systemd / docker restart policy
+        self.config_path = cfg.get("_path") or cfgmod.default_config_path()
+
+    # ---------- содержимое папки ----------
+    def listing(self, path):
+        """Элементы папки: из индекса, если папку уже обошёл демон, иначе из облака (с кэшем)."""
+        if path in self.eng.scanned:
+            items = [{"name": posixpath.basename(r["path"]), "type": r["type"], "md5": r["md5"],
+                      "size": r["size"], "modified": r["modified"]} for r in self.db.children(path)]
+            return items, "index"
+        now = time.time()
+        c = self.cache.get(path)
+        if c and now - c[0] < self.CACHE_TTL:
+            return c[1], "cloud"
+        items = self.api.list_dir(path)
+        if items is None:
+            raise KeyError(path)
+        self.cache[path] = (now, items)
+        self.db.links_set(path, {posixpath.join(path, it["name"]): it["public_url"]
+                                 for it in items if it.get("public_url") and "/" not in it["name"]})
+        if len(self.cache) > 300:
+            for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:100]:
+                self.cache.pop(k, None)
+        return items, "cloud"
+
+    def _up_count(self, p):
+        import bisect
+        pend = self._pend_sorted
+        lo, hi = sub_range(p)
+        n = bisect.bisect_left(pend, hi) - bisect.bisect_left(pend, lo)
+        i = bisect.bisect_left(pend, p)
+        return n + (1 if i < len(pend) and pend[i] == p else 0)
+
+    WANT_TTL = 20.0
+    WANT_WAIT = 1.0          # сколько ждём результат подсчёта в запросе: маленькие папки отвечают сразу, огромные — позже
+
+    def _wanted_counts(self, p, sig):
+        """(нужных файлов, ещё не скачано) для частично выбранной папки. Считается фоновым потоком постранично
+        (блокировка базы между страницами свободна); пока считается, отдаём прошлое значение или None."""
+        c = self._wcache.get(p)
+        now = time.monotonic()
+        if c and c[1] == sig and now - c[0] < self.WANT_TTL:
+            return c[2]
+        if p not in self._wbusy:
+            self._wbusy.add(p)
+            th = threading.Thread(target=self._wanted_job, args=(p, sig), daemon=True, name="wanted-stats")
+            th.start()
+            th.join(self.WANT_WAIT)
+            c2 = self._wcache.get(p)
+            if c2 and c2[1] == sig and not th.is_alive():
+                return c2[2]
+        return c[2] if c else None
+
+    def _wanted_job(self, p, sig):
+        eng = self.eng
+        try:
+            lo, hi = sub_range(p)
+            w = left = 0
+            for r in self.db._paged("n.path, n.md5, n.size, l.md5 lm, l.size ls",
+                                    "nodes n LEFT JOIN local l ON l.path=n.path "
+                                    "WHERE n.type='file' AND n.path>=? AND n.path<?", "n.path", args=(lo, hi)):
+                if eng.wanted(r["path"]):
+                    w += 1
+                    if not (r["lm"] == r["md5"] and r["ls"] == r["size"]):
+                        left += 1
+            if len(self._wcache) > 500:
+                self._wcache.clear()
+            self._wcache[p] = (time.monotonic(), sig, (w, left))
+        except Exception:
+            log.exception("подсчёт нужных файлов %s", p)
+        finally:
+            self._wbusy.discard(p)
+
+    def _dir_stats(self, p, selected, partial, pinned, scanned):
+        """Тяжёлая часть строки папки (счётчики по поддереву). На больших деревьях считается секундами,
+        поэтому результат кэшируется на время, пропорциональное стоимости расчёта (дешёвое остаётся «живым»)."""
+        eng, sel = self.eng, self.sel
+        key = (p, selected, partial, pinned, scanned, sel._sig, hash(frozenset(eng.pins)))
+        now = time.monotonic()
+        c = self._dcache.get(key)
+        if c and now < c[0]:
+            return c[1]
+        t0 = time.monotonic()
+        e = {}
+        if selected or partial or pinned:
+            lo, hi = sub_range(p)
+            un = 0 if (scanned or not eng.wanted(p)) else 1
+            for r in self.db.q("SELECT n.path FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
+                               "WHERE n.type='dir' AND n.path>=? AND n.path<? AND COALESCE(d.scanned,0)=0",
+                               (lo, hi)):
+                if eng.wanted(r["path"]):
+                    un += 1
+            e["unscanned"] = un
+        e["failed"] = self.db.fail_count(p, int(self.cfg["fail_attempts"]))
+        if scanned:
+            e["files"], e["bytes"] = self.db.subtree_stats(p)
+            e["local_files"], e["local_bytes"] = self.db.local_stats(p)
+        if partial:
+            # папка выбрана частично: нужные файлы считаем отдельно (остальные скачивать не нужно);
+            # на огромных поддеревьях это минуты, поэтому считаем в фоне и отдаём последнее известное значение
+            wv = self._wanted_counts(p, key[5:])
+            if wv is not None:
+                e["wanted_files"], e["wanted_left"] = wv
+        dt = time.monotonic() - t0
+        ttl = min(30.0, dt * 10) if dt > 0.05 else 0.0
+        if partial and "wanted_files" not in e:
+            ttl = 0.0                   # значение ещё считается в фоне: не запоминаем строку без него
+        if ttl:
+            if len(self._dcache) > 2000:
+                self._dcache.clear()
+            self._dcache[key] = (time.monotonic() + ttl, e)
+        return e
+
+    def _prefetch(self, paths):
+        """Строки local/fails/links для списка путей несколькими запросами (вместо трёх на каждую строку)."""
+        db = self.db
+        return {"local": db.rows_in("local", "path,md5,size,mtime", "path", paths),
+                "fail": db.rows_in("fails", "path,n,last,nxt,err", "path", paths),
+                "link": db.rows_in("links", "path,url", "path", paths)}
+
+    def entry(self, parent, it, light=False, pre=None):
+        eng, sel = self.eng, self.sel
+        if getattr(self, "_pend_ver", -1) != eng.up.pending_ver:
+            self._pend_ver = eng.up.pending_ver
+            self._pend_sorted = sorted(eng.up.pending_paths)
+        p = posixpath.join(parent, it["name"])
+        ex = sel._exact.get(p)
+        rule = "" if ex is None else ("+" if ex else "-")
+        selected = sel.selected(p)
+        if it.get("local_only"):
+            return {"name": it["name"], "path": p, "type": it["type"], "size": it.get("size") or 0,
+                    "modified": it.get("modified"), "rule": "", "selected": False, "pinned": False,
+                    "pin_own": False, "local_only": True, "scanned": False,
+                    "empty": bool(it.get("empty"))}
+        e = {"name": it["name"], "path": p, "type": it["type"], "size": it.get("size") or 0,
+             "modified": it.get("modified"), "rule": rule, "selected": selected,
+             "pinned": eng.pinned(p), "pin_own": p in eng.pins, "pend_up": self._up_count(p),
+             "public": (p in pre["link"]) if pre else self.db.link_get(p) is not None}
+        with eng.stat_lock:
+            act = list(eng.active)
+        pre0 = p + "/"
+        e["downloading"] = any(a == p or a.startswith(pre0) for a in act)
+        if it["type"] == "dir":
+            prefix = p + "/"
+            below_inc = sel.has_include_below(p) or any(x.startswith(prefix) for x in eng.pins)
+            below_exc = any((not inc) and rp.startswith(prefix) for rp, inc in sel.rules)
+            e["partial"] = (not selected and below_inc) or (selected and below_exc)
+            e["scanned"] = p in eng.scanned
+            if not light:
+                e.update(self._dir_stats(p, selected, e["partial"], e["pinned"], e["scanned"]))
+        else:
+            loc = pre["local"].get(p) if pre else self.db.local_get(p)
+            e["downloaded"] = bool(loc and loc["md5"] == it.get("md5") and loc["size"] == it.get("size"))
+            f = pre["fail"].get(p) if pre else self.db.fail_get(p)
+            if f and not e["downloaded"]:
+                e["fail"] = {"n": f["n"], "err": f["err"], "next": f["nxt"],
+                             "dead": f["n"] >= int(self.cfg["fail_attempts"])}
+        return e
+
+    def local_only(self, path, items):
+        """Файлы и папки, которые есть только на NAS (ждут выгрузки в облако)."""
+        from .engine import fs_name
+        from .uploader import skip_name
+        lp = self.eng.root if path == "/" else self.eng.local_path(path)
+        known = {fs_name(it["name"]) for it in items}
+        out = []
+        try:
+            for e in os.scandir(lp):
+                if e.name in known or skip_name(e.name):
+                    continue
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        from .empty import local_dir_empty
+                        out.append({"name": e.name, "type": "dir", "local_only": True,
+                                    "empty": local_dir_empty(e.path)})
+                    elif e.is_file(follow_symlinks=False):
+                        st = e.stat()
+                        out.append({"name": e.name, "type": "file", "size": st.st_size, "md5": None,
+                                    "modified": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(st.st_mtime)),
+                                    "local_only": True})
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return out
+
+    # ---------- пустые папки ----------
+    def empty_view(self):
+        return self.empty_state
+
+    def empty_scan(self):
+        if self.empty_state.get("state") == "running":
+            return
+        self.empty_state = {"state": "running", "items": []}
+
+        def job():
+            from . import empty
+            try:
+                self.empty_state = {"state": "done", "items": empty.find(self.eng), "at": time.time()}
+            except Exception as e:
+                log.warning("поиск пустых папок: %s", e)
+                self.empty_state = {"state": "error", "items": [], "error": str(e)}
+        threading.Thread(target=job, daemon=True).start()
+
+    def empty_delete(self, paths):
+        from . import empty
+        res = empty.delete(self.eng, paths)
+        gone = {r["path"] for r in res if r["ok"]}
+        st = self.empty_state
+        st["items"] = [i for i in st.get("items", []) if i["path"] not in gone]
+        self.cache.clear()
+        return {"results": res}
+
+    def remove(self, paths):
+        from . import remove
+        with self.lock:
+            res = remove.remove(self.eng, paths)
+        self.cache.clear()
+        return {"results": res}
+
+    def tree(self, path):
+        items, src = self.listing(path)
+        try:
+            self.eng.refresh_dir(path)          # в фоне: интерфейс сам подхватит изменения при следующем опросе
+        except Exception:
+            log.exception("обновление папки")
+        items = items + self.local_only(path, items)
+        pre = self._prefetch([posixpath.join(path, it["name"]) for it in items])
+        out = [self.entry(path, it, pre=pre) for it in items]
+        out.sort(key=lambda e: (e["type"] != "dir", e["name"].casefold()))
+        return {"path": path, "source": src, "items": out}
+
+    # ---------- действия ----------
+    def select(self, path, want):
+        p = norm(path)
+        if p == "/":
+            raise ValueError("корень диска целиком выбрать нельзя: выбирай папки")
+        pre = p + "/"
+        with self.lock:
+            self.sel.forget_subtree(p)          # правила внутри перекрываются новым выбором (одной перезаписью файла)
+            if self.sel.selected(p) != bool(want):
+                self.sel.set_rule(p, bool(want))
+        if want:
+            self.db.fail_del_subtree(p)             # «Сохранить на компьютере» = новые попытки для ❌-файлов
+        log.info("веб: %s %s", "выбрано" if want else "снят выбор", p)
+        if not want:
+            def _free():
+                try:
+                    self.eng.cleanup_now(p)
+                    self.cache.clear()
+                except Exception:
+                    log.exception("очистка после снятия выбора")
+            threading.Thread(target=_free, daemon=True, name="unselect").start()
+        self.eng.request_cycle()
+
+    def link(self, path):
+        p = norm(path)
+        if p == "/":
+            raise ValueError("для корня диска ссылку не делаю")
+        url = self.api.public_link(p)
+        self.db.link_set(p, posixpath.dirname(p) or "/", url)
+        self.cache.pop(posixpath.dirname(p) or "/", None)
+        log.info("веб: открыт доступ по ссылке: %s", p)
+        return {"url": url}
+
+    def unlink(self, paths):
+        """Закрывает доступ по ссылке у объектов (unpublish)."""
+        done, errors = [], []
+        for path in paths:
+            p = norm(path)
+            try:
+                self.api.unpublish(p)
+                self.db.link_del(p)
+                self.cache.pop(posixpath.dirname(p) or "/", None)
+                self.eng.ev("ссылка удалена", p)
+                done.append(p)
+            except Exception as e:
+                errors.append("%s: %s" % (p, e))
+        log.info("веб: удалено ссылок: %d", len(done))
+        return {"done": done, "errors": errors}
+
+    def search(self, text):
+        text = text.strip()
+        if len(text) < 2:
+            raise ValueError("введите хотя бы 2 символа")
+        t0 = time.monotonic()
+        rows, truncated = self.db.search(text)
+        t1 = time.monotonic()
+        items, dirs = [], 0
+        pre = self._prefetch([r["path"] for r in rows])
+        t2 = time.monotonic()
+        for r in rows:
+            parent = posixpath.dirname(r["path"]) or "/"
+            if r["type"] == "dir":
+                dirs += 1                 # счётчики по поддереву дороги: считаем их только для первых 100 найденных папок
+            e = self.entry(parent, {"name": posixpath.basename(r["path"]), "type": r["type"], "size": r["size"],
+                                    "modified": r["modified"], "md5": r["md5"]}, light=dirs > 100, pre=pre)
+            e["folder"] = parent
+            items.append(e)
+        t3 = time.monotonic()
+        un = self.db.unscanned_count() + (0 if "/" in self.eng.scanned else 1)
+        t4 = time.monotonic()
+        if t4 - t0 > 1.5:
+            log.info("поиск %r: %d строк, всего %.1f с (база %.1f, локальные записи %.1f, строки %.1f, счёт необойдённых %.1f)",
+                     text, len(rows), t4 - t0, t1 - t0, t2 - t1, t3 - t2, t4 - t3)
+        return {"items": items, "truncated": truncated, "unscanned": un,
+                "index_state": self.eng.index_state, "dirs_known": len(self.eng.scanned)}
+
+    def history(self, path):
+        rows = self.db.events_for(norm(path))
+        return {"items": [{"ts": r["ts"], "kind": r["kind"], "path": r["path"], "info": r["info"]} for r in rows]}
+
+    def trash_list(self, path="trash:/", origin="", offset=0):
+        """Страница содержимого корзины (верхний уровень или папка внутри): по 100 записей, total и next для «Ещё».
+        У файлов arch - путь копии в нашем архиве или None."""
+        from . import trashsync
+        if not path.startswith("trash:/"):
+            raise ValueError("path")
+        top = path == "trash:/"
+        items, total = self.api.trash_page(path, max(0, int(offset)), 100)
+        out = []
+        for it in items:
+            if top:
+                o = it.get("origin_path") or ""
+                o = o[5:] if o.startswith("disk:") else o
+            else:
+                o = origin.rstrip("/") + "/" + (it.get("name") or "")
+            row = {"id": it.get("path"), "name": it.get("name"), "type": it.get("type"), "origin": o,
+                   "size": it.get("size") or 0, "modified": it.get("modified"), "deleted": it.get("deleted"), "top": top}
+            if it.get("type") == "file":
+                row["arch"] = trashsync.archive_copy(self.eng, it.get("md5"), int(it.get("size") or 0))
+            out.append(row)
+        nxt = int(offset) + len(items)
+        return {"items": out, "path": path, "origin": origin, "total": total, "offset": int(offset),
+                "next": nxt if nxt < total and items else None}
+
+    def trash_act(self, what, ids):
+        res = []
+        for tid in ids:
+            r = {"id": tid, "ok": False, "msg": ""}
+            res.append(r)
+            if not str(tid).startswith("trash:/"):
+                r["msg"] = "неверный путь"
+                continue
+            try:
+                (self.api.trash_restore if what == "restore" else self.api.trash_purge)(tid)
+                r["ok"] = True
+                self.eng.ev("восстановлен из корзины Диска" if what == "restore" else "удалён из корзины навсегда", tid)
+            except Exception as e:
+                r["msg"] = str(e)
+        if what == "restore":
+            self.cache.clear()
+            self.eng.request_cycle(full=True)
+        return {"results": res}
+
+    def mkdir(self, parent, name):
+        from . import fileops
+        with self.lock:
+            p = fileops.make_dir(self.eng, parent, name)
+        self.cache.clear()
+        return {"path": p, "on_nas": os.path.isdir(self.eng.local_path(p))}
+
+    def upload(self, folder, name, read, length):
+        from . import fileops
+        res = fileops.receive_upload(self.eng, folder, name, read, length)
+        self.cache.clear()
+        return res
+
+    def rename(self, path, name):
+        from . import fileops
+        with self.lock:
+            p = fileops.rename(self.eng, path, name)
+        self.cache.clear()
+        return {"path": p}
+
+    def paste(self, mode, paths, dest):
+        from . import fileops
+        if mode not in ("cut", "copy"):
+            raise ValueError("mode")
+        with self.lock:
+            res = fileops.paste(self.eng, mode, paths, dest)
+        self.cache.clear()
+        return {"results": res}
+
+    def download(self, paths):
+        out = []
+        for raw in paths:
+            self.eng.add_priority(raw)
+            out.append(norm(raw))
+        log.info("веб: приоритетная загрузка: %s", ", ".join(out))
+        self.cache.clear()
+        return {"queued": out}
+
+    def threads(self):
+        """Диагностика: чем сейчас занят каждый поток демона (для поиска потока, который грузит процессор)."""
+        import sys
+        import traceback
+        names = {t.ident: t.name for t in threading.enumerate()}
+        out = []
+        for tid, fr in sys._current_frames().items():
+            st = traceback.extract_stack(fr)[-6:]
+            out.append({"name": names.get(tid, str(tid)),
+                        "stack": ["%s:%d %s" % (os.path.basename(f.filename), f.lineno, f.name) for f in st]})
+        return {"threads": out}
+
+    def reread(self, path):
+        self.eng.add_reread(path)
+        log.info("веб: перечитать папку: %s", norm(path))
+        self.cache.clear()
+        return {"queued": norm(path)}
+
+    def failed_list(self):
+        """Файлы с исчерпанными попытками: путь, ошибка, попыток, когда следующий повтор (до 500 строк)."""
+        lim = int(self.cfg["fail_attempts"])
+        rows = self.db.q("SELECT path,n,last,nxt,err FROM fails WHERE n>=? ORDER BY path LIMIT 500", (lim,), fresh=False)
+        total = self.db.fail_count("/", lim)
+        return {"total": total, "items": [{"path": r["path"], "n": r["n"], "last": r["last"], "next": r["nxt"],
+                                           "err": r["err"] or ""} for r in rows]}
+
+    def retry(self, paths):
+        n = sum(self.eng.retry_failed(norm(x)) for x in paths)
+        log.info("веб: повтор скачивания, файлов: %d", n)
+        self.cache.clear()
+        return {"retry": n}
+
+    def pin(self, path, on):
+        p = norm(path)
+        if p == "/":
+            raise ValueError("корень закреплять нельзя")
+        with self.lock:
+            (self.db.pin_add if on else self.db.pin_del)(p)
+            self.eng.reload_pins()
+        log.info("веб: %s %s", "закреплено" if on else "снято закрепление", p)
+        self.eng.request_cycle()
+
+    # ---------- выбор папки на машине, где работает демон ----------
+    def fs_list(self, path):
+        p = os.path.abspath(os.path.expanduser(path or "~"))
+        while p != "/" and not os.path.isdir(p):
+            p = os.path.dirname(p)
+        dirs = []
+        try:
+            for e in os.scandir(p):
+                try:
+                    if e.is_dir() and not e.name.startswith("."):
+                        dirs.append(e.name)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        dirs.sort(key=str.lower)
+        return {"path": p, "parent": os.path.dirname(p) if p != "/" else None, "dirs": dirs,
+                "home": os.path.expanduser("~"), "writable": os.access(p, os.W_OK)}
+
+    def fs_mkdir(self, parent, name):
+        name = name.strip()
+        if not name or "/" in name or name in (".", ".."):
+            raise ValueError("недопустимое имя папки")
+        p = os.path.join(os.path.abspath(os.path.expanduser(parent)), name)
+        os.makedirs(p, exist_ok=True)
+        return self.fs_list(p)
+
+    # ---------- настройки ----------
+    LIVE_LIMITER = ("rps_max",)
+
+    def settings(self):
+        docker = os.path.exists("/.dockerenv")
+        env = [k for k, *_ in cfgmod.EDITABLE if os.environ.get("YDSYNC_" + k.upper())]
+        meta = []
+        for key, kind, label, restart, hint in cfgmod.EDITABLE:
+            locked = docker and key in ("mirror_root", "archive_root")
+            m = {"key": key, "kind": kind, "label": label, "restart": restart, "hint": hint,
+                 "value": "" if kind == "secret" else self.cfg[key]}
+            if kind == "secret":
+                m["set"] = bool(self.cfg[key])
+            if locked:
+                m["locked"] = ("Контейнер Docker: путь внутри контейнера, место на NAS задаётся ключом -v "
+                               "в docker run.")
+            if kind == "path" and not locked:
+                m["pick"] = True
+            if key in env:
+                m["locked"] = "Задано переменной окружения YDSYNC_" + key.upper()
+            meta.append(m)
+        return {"config_path": self.config_path, "fields": meta,
+                "writable": os.access(self.config_path, os.W_OK) or
+                            (not os.path.exists(self.config_path) and
+                             os.access(os.path.dirname(self.config_path) or ".", os.W_OK))}
+
+    def save_settings(self, values, mirror_action=None):
+        kinds = {k: (kind, restart) for k, kind, _, restart, _ in cfgmod.EDITABLE}
+        changes, restart = {}, []
+        for k, v in values.items():
+            if k not in kinds:
+                raise ValueError("неизвестный параметр " + k)
+            kind, needs = kinds[k]
+            if kind == "secret" and v == "":
+                continue
+            v = cfgmod.coerce(kind, v)
+            if v != self.cfg.get(k):
+                changes[k] = v
+                if needs:
+                    restart.append(k)
+        if not changes:
+            return {"changed": [], "restart_required": []}
+        moving = False
+        if "mirror_root" in changes:
+            if mirror_action not in ("move", "keep"):
+                raise ValueError("для смены папки зеркала нужен выбор: перенести содержимое или нет (mirror_action)")
+            if mirror_action == "move":
+                mover.check(self.cfg["mirror_root"], changes["mirror_root"])     # ошибки до любых изменений
+                moving = True
+        new_mirror = changes.pop("mirror_root") if moving else None
+        if new_mirror:
+            restart.remove("mirror_root")
+        if changes:
+            cfgmod.update_file(self.config_path, changes)
+        for k, v in changes.items():
+            if k not in restart:
+                self.cfg[k] = v
+        if "rps_max" in changes:
+            self.api.limiter.hi = changes["rps_max"]
+            self.api.limiter.rate = min(self.api.limiter.rate, changes["rps_max"])
+        log.info("веб: изменены настройки: %s", ", ".join(sorted(changes)))
+        if moving:
+            self.start_move(new_mirror)
+        else:
+            self.eng.request_cycle()
+        return {"changed": sorted(list(changes) + (["mirror_root"] if moving else [])),
+                "restart_required": sorted(restart), "moving": moving}
+
+    # ---------- перенос папки зеркала ----------
+    def start_move(self, new):
+        eng = self.eng
+        if eng.move_state and eng.move_state.get("state") == "running":
+            raise ValueError("перенос уже идёт")
+        eng.move_state = {"state": "running", "done": 0, "total": 0, "mode": "", "msg": "", "to": new}
+        threading.Thread(target=self._move_job, args=(self.cfg["mirror_root"], new), daemon=True,
+                         name="move").start()
+
+    def _move_job(self, old, new):
+        eng, st = self.eng, self.eng.move_state
+        eng.paused = True
+        eng.request_cycle()
+        deadline = time.time() + 900
+        while eng.in_cycle and time.time() < deadline:
+            time.sleep(0.2)
+        try:
+            log.info("перенос папки зеркала: %s -> %s", old, new)
+            mover.move(old, new, st, self.cfg["min_free_gb"] * (1 << 30))
+            cfgmod.update_file(self.config_path, {"mirror_root": new})
+            st["state"] = "done"
+            log.warning("перенос завершён (%s), перезапуск демона", st.get("mode"))
+            threading.Timer(1.0, self.restart_fn).start()
+        except Exception as e:
+            st["state"], st["msg"] = "error", str(e)
+            log.error("перенос не удался: %s", e)
+            eng.paused = False
+            eng.wake.set()
+
+    # ---------- открытие файлов (двойной клик) ----------
+    def open_start(self, path):
+        p = norm(path)
+        if p == "/":
+            raise ValueError("нужен путь к файлу")
+        with self.lock:
+            now = time.time()
+            for k in [k for k, j in self.jobs.items() if j["state"] != "running" and now - j["t"] > 3600]:
+                self.jobs.pop(k)
+            for j in self.jobs.values():
+                if j["path"] == p and j["state"] == "running":
+                    return j["id"]
+            if sum(1 for j in self.jobs.values() if j["state"] == "running") >= 3:
+                raise ValueError("уже идёт 3 скачивания, дождись или отмени")
+            job = {"id": uuid.uuid4().hex[:8], "path": p, "name": posixpath.basename(p), "state": "running",
+                   "size": 0, "done": 0, "error": "", "local": None, "t": now, "cancel": threading.Event()}
+            self.jobs[job["id"]] = job
+        threading.Thread(target=self._open_job, args=(job,), daemon=True, name="open").start()
+        return job["id"]
+
+    def _open_job(self, job):
+        try:
+            job["local"] = self.eng.fetch_for_open(job["path"], job)
+            job["state"] = "done"
+        except Cancelled:
+            job["state"] = "cancelled"
+        except Exception as e:
+            job["state"], job["error"] = "error", str(e)
+            log.warning("открытие %s: %s", job["path"], e)
+        job["t"] = time.time()
+
+    def jobs_view(self):
+        return [{k: v for k, v in j.items() if k != "cancel"} for j in self.jobs.values()]
+
+    def job_cancel(self, jid):
+        j = self.jobs.get(jid)
+        if not j:
+            raise KeyError(jid)
+        j["cancel"].set()
+
+    # ---------- вход в Яндекс ----------
+    def whoami(self):
+        now = time.time()
+        tok = self.api.token
+        if self._who[1] == tok and now - self._who[0] < 120:
+            return self._who[2]
+        login = None
+        if tok:
+            try:
+                login = self.api._get_json(self.api.base + "?fields=user.login")["user"]["login"]
+            except Exception:
+                login = None
+        self._who = (now, tok, login)
+        return login
+
+    def auth_info(self):
+        i = self.api.store.info()
+        i["login"] = self.whoami() if i["source"] != "none" else None
+        i["flow"] = self.auth_state
+        i.pop("expires_at", None) if not i.get("expires_at") else None
+        return i
+
+    def auth_start(self):
+        store = self.api.store
+        try:
+            if not store.app()[1]:                  # без пароля приложения Яндекс не даёт вход по коду устройства
+                raise AuthError("нет пароля приложения")
+            js = store.device_start()               # как в родном клиенте: ссылка + код на странице Яндекса
+        except AuthError as e:
+            if "нужен ClientID" in str(e):
+                raise
+            log.warning("вход по коду устройства не вышел (%s), пробую ссылку с кодом подтверждения", e)
+            url, self._verifier = store.pkce_start()
+            self.auth_state = {"state": "pending", "mode": "code", "url": url}
+            return self.auth_state
+        self.auth_state = {"state": "pending", "mode": "device", "user_code": js["user_code"],
+                           "url": js.get("verification_url", "https://oauth.yandex.ru/device"),
+                           "expires_in": js.get("expires_in", 300)}
+        threading.Thread(target=self._auth_job, args=(js,), daemon=True, name="auth").start()
+        return self.auth_state
+
+    def auth_code(self, code):
+        if not getattr(self, "_verifier", None):
+            raise ValueError("сначала нажми «Войти»")
+        try:
+            self.api.store.pkce_finish(code, self._verifier)
+        except AuthError as e:
+            self.auth_state = {"state": "error", "msg": str(e)}
+            raise
+        self._verifier = None
+        self._who = (0.0, "", None)
+        self.eng.fatal = None
+        self.eng.request_cycle()
+        self.auth_state = {"state": "ok"}
+        log.info("вход в Яндекс выполнен")
+
+    def _auth_job(self, js):
+        store = self.api.store
+        interval = max(2, int(js.get("interval", 5)))
+        deadline = time.time() + int(js.get("expires_in", 300))
+        fails = 0
+        while time.time() < deadline:
+            time.sleep(interval)
+            try:
+                state, msg = store.device_poll(js["device_code"])
+                fails = 0
+            except AuthError as e:
+                fails += 1
+                state, msg = ("pending", "") if fails < 4 else ("error", str(e))
+            if state == "ok":
+                self._who = (0.0, "", None)
+                self.eng.fatal = None
+                self.eng.request_cycle()
+                self.auth_state = {"state": "ok"}
+                log.info("вход в Яндекс выполнен")
+                return
+            if state == "slow":
+                interval += 5
+            elif state == "error":
+                self.auth_state = {"state": "error", "msg": msg}
+                return
+        self.auth_state = {"state": "error", "msg": "время ожидания вышло, запроси код заново (последний ответ Яндекса: %s)" % getattr(store, "last_poll_error", "-")}
+
+    # ---------- состояние ----------
+    def totals(self):
+        now = time.time()
+        if now - self._tot[0] > self.TOTALS_TTL and not self._tot_busy:
+            self._tot_busy = True
+
+            def work():
+                try:
+                    f0, b0 = self.eng.files_done, self.eng.bytes_done
+                    st = self.eng.status()
+                    self._tot = (time.time(), {
+                        "f0": f0, "b0": b0,
+                        "sel_files": st["выбрано файлов"], "sel_bytes": st["выбрано байт"],
+                        "done_files": st["скачано файлов"], "done_bytes": st["скачано байт"],
+                        "index_files": st["в индексе файлов"], "last_full": st["последний полный обход"]})
+                except Exception:
+                    log.exception("не удалось посчитать итоги")
+                finally:
+                    self._tot_busy = False
+            threading.Thread(target=work, daemon=True).start()
+        return self._tot[1]
+
+    def _live_totals(self):
+        """Итоги считаются раз в TTL; между пересчётами добавляем то, что скачано с момента снимка."""
+        t = self.totals()
+        if not t:
+            return t
+        t = dict(t)
+        df = max(0, self.eng.files_done - t.pop("f0", 0))
+        db_ = max(0, self.eng.bytes_done - t.pop("b0", 0))
+        t["done_files"] = min(t["sel_files"], t["done_files"] + df)
+        t["done_bytes"] = min(t["sel_bytes"], t["done_bytes"] + db_)
+        return t
+
+    def disk_version(self):
+        """Версия, установленная на диске (после обновления пакета демон может ещё работать на старой)."""
+        t, v = getattr(self, "_dv", (0.0, __version__))
+        if time.time() - t > 30:
+            try:
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "__init__.py"), encoding="utf-8") as f:
+                    m = re.search(r'__version__\s*=\s*"([^"]+)"', f.read())
+                v = m.group(1) if m else __version__
+            except OSError:
+                v = __version__
+            self._dv = (time.time(), v)
+        return v
+
+    def status(self):
+        eng = self.eng
+        now = time.time()
+        sp = self._speed
+        if sp and now - sp[-1][0] > 20:
+            sp.clear()
+        sp.append((now, eng.bytes_done, eng.files_done))
+        while len(sp) > 2 and now - sp[1][0] > 15:
+            sp.popleft()
+        t0, b0, f0 = sp[0]
+        dt = max(now - t0, 1e-6)
+        with eng.stat_lock:
+            items = [(k, v["size"], v["done"], v["t"], bool(v.get("up"))) for k, v in list(eng.active.items())]
+        spd = self.__dict__.setdefault("_fspd", {})        # путь -> (время, байт, сглаженная скорость)
+        active = []
+        for k, size, done, t, up in items:
+            tp, dp, sp_ = spd.get(k, (now, done, 0.0))
+            if now - tp >= 1.0:
+                inst = max(done - dp, 0) / (now - tp)
+                sp_ = inst if sp_ == 0.0 else 0.6 * sp_ + 0.4 * inst
+                spd[k] = (now, done, sp_)
+            elif k not in spd:
+                spd[k] = (now, done, 0.0)
+            active.append({"path": k, "size": size, "done": done, "age": round(now - t, 1), "up": up,
+                           "speed": int(sp_)})
+        for k in [k for k in spd if k not in {a["path"] for a in active}]:
+            del spd[k]
+        active.sort(key=lambda a: -a["age"])
+        st = self.api.stats
+        return {
+            "version": __version__, "disk_version": self.disk_version(), "phase": eng.phase,
+            "speed_bps": (eng.bytes_done - b0) / dt if len(sp) > 1 else 0.0,
+            "files_per_s": (eng.files_done - f0) / dt if len(sp) > 1 else 0.0,
+            "limit_rps": round(self.api.limiter.rate, 1),
+            "errors_api": {"429": st["429"], "5xx": st["5xx"], "net": st["net"]},
+            "errors": eng.errors, "fatal": eng.fatal, "blocked_delete": eng.blocked_delete, "held_remote": len(eng.held_remote()),
+            "archive_alert": (lambda a: {"n": a[0], "limit": a[1], "keep_days": int(self.cfg.get("archive_keep_days") or 0)} if a else None)(eng.archive_alert()),
+            "upload": {"enabled": bool(self.cfg.get("upload_enabled")), "pending": eng.up.pending,
+                       "blocked_upload": eng.up.blocked_upload, "blocked_delete": eng.up.blocked_up_delete,
+                       "files": eng.up_files, "bytes": eng.up_bytes,
+                       "watch": {"active": bool(eng.watcher and eng.watcher.active),
+                                 "dirs": len(eng.watcher.wd) if eng.watcher else 0,
+                                 "limit_hit": bool(eng.watcher and eng.watcher.limit_hit)}},
+            "active": active[:60], "active_n": len(active), "prio": eng.prio_status(),
+            "index_state": eng.index_state, "trash_busy": eng.trash_busy,
+            "queue": dict(zip(("files", "bytes"), self.db.dlq_stats())),
+            "failed": self.db.fail_count("/", int(self.cfg["fail_attempts"])),
+            "scan_dirs": sorted(eng.scan_cur.values())[:6], "dirs_done": eng.dirs_done,
+            "totals": self._live_totals(), "rules": len(self.sel.rules), "pins": len(eng.pins),
+            "session_files": eng.files_done, "session_bytes": eng.bytes_done,
+            "move": eng.move_state, "no_login": self.api.store.info()["source"] == "none",
+        }
+
+
+def make_handler(app, user, password):
+    want = None
+    if password:
+        want = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode("utf-8")).decode()
+
+    class H(BaseHTTPRequestHandler):
+        server_version = "ydsync"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+            if not isinstance(body, bytes):
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _auth(self):
+            if want is None:
+                return True
+            got = self.headers.get("Authorization", "")
+            if hmac.compare_digest(got.encode("utf-8"), want.encode("utf-8")):
+                return True
+            if got:
+                time.sleep(1.0)         # неверный пароль: замедляем перебор
+            self._send(401, {"error": "нужен вход"}, extra={"WWW-Authenticate": 'Basic realm="ydsync"'})
+            return False
+
+        def _file(self, p, attach):
+            lp = app.eng.locate(p)
+            if not lp:
+                return self._send(404, {"error": "файла нет на диске: сначала открой его (двойной клик)"})
+            return self._serve(lp, posixpath.basename(p), attach)
+
+        def _trash_open(self, tpath):
+            """Файл из корзины Диска: берём свежую ссылку и отдаём содержимое потоком (с диска он не читается)."""
+            import urllib.request
+            if not tpath.startswith("trash:/") or ".." in tpath.split("/"):
+                return self._send(400, {"error": "path"})
+            it = app.api.trash_find(tpath)
+            if not it or it.get("type") != "file" or not it.get("file"):
+                return self._send(404, {"error": "нет такого файла в корзине"})
+            name = it.get("name") or "file"
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            attach = ctype in ACTIVE_TYPES or ctype.endswith(("+xml", "javascript"))
+            try:
+                r = urllib.request.urlopen(urllib.request.Request(it["file"]), timeout=60)
+            except Exception as e:
+                return self._send(502, {"error": "Яндекс не отдал файл: %s" % e})
+            with r:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                if r.headers.get("Content-Length"):
+                    self.send_header("Content-Length", r.headers["Content-Length"])
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Disposition", "%s; filename*=UTF-8''%s" % (
+                    "attachment" if (attach or self.path.endswith("dl=1")) else "inline", quote(name)))
+                self.end_headers()
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+
+        def _serve(self, lp, name, attach):
+            size = os.path.getsize(lp)
+            start, end, code = 0, size - 1, 200
+            rng = self.headers.get("Range", "")
+            if rng.startswith("bytes=") and "," not in rng:
+                a, _, b = rng[6:].partition("-")
+                try:
+                    if a == "":
+                        start = max(0, size - int(b))
+                    else:
+                        start = int(a)
+                        end = min(int(b), size - 1) if b else size - 1
+                    if start > end or start >= size:
+                        return self._send(416, {"error": "диапазон"}, extra={"Content-Range": "bytes */%d" % size})
+                    code = 206
+                except ValueError:
+                    start, end, code = 0, size - 1, 200
+            ctype = mimetypes.guess_type(lp)[0] or "application/octet-stream"
+            if ctype in ACTIVE_TYPES or ctype.endswith(("+xml", "javascript")):
+                attach = True           # активное содержимое (html, svg, js) не показываем в origin интерфейса
+            name = quote(name)
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            self.send_header("Content-Disposition",
+                             "%s; filename*=UTF-8''%s" % ("attachment" if attach else "inline", name))
+            self.end_headers()
+            with open(lp, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    left -= len(chunk)
+
+        def do_GET(self):
+            app.api.limiter.tl.prio = True      # запросы из веб-интерфейса идут вне очереди фоновой загрузки
+            if not self._auth():
+                return
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            try:
+                if u.path in ("/", "/index.html"):
+                    with open(PAGE, "rb") as f:
+                        return self._send(200, f.read(), "text/html; charset=utf-8")
+                if u.path == "/api/tree":
+                    return self._send(200, app.tree(norm(q.get("path", ["/"])[0])))
+                if u.path == "/api/threads":
+                    return self._send(200, app.threads())
+                if u.path == "/api/failed":
+                    return self._send(200, app.failed_list())
+                if u.path == "/api/status":
+                    return self._send(200, app.status())
+                if u.path == "/api/settings":
+                    return self._send(200, app.settings())
+                if u.path == "/api/jobs":
+                    return self._send(200, {"jobs": app.jobs_view()})
+                if u.path == "/api/file":
+                    return self._file(norm(q.get("path", ["/"])[0]), q.get("dl", ["0"])[0] == "1")
+                if u.path == "/api/auth":
+                    return self._send(200, app.auth_info())
+                if u.path == "/api/empty":
+                    return self._send(200, app.empty_view())
+                if u.path == "/api/search":
+                    return self._send(200, app.search(q.get("q", [""])[0]))
+                if u.path == "/api/fs":
+                    return self._send(200, app.fs_list(q.get("path", [""])[0]))
+                if u.path == "/api/history":
+                    return self._send(200, app.history(q.get("path", ["/"])[0]))
+                if u.path == "/api/archive":
+                    from . import archive
+                    try:
+                        d = archive.list_dir(app.eng, q.get("rel", [""])[0], fresh=q.get("fresh", [""])[0] == "1")
+                        sc = app.eng.arch_scan
+                        if sc:
+                            d["scan"] = {k: sc.get(k) for k in ("state", "dirs", "files", "hashed", "cur")}
+                        return self._send(200, d)
+                    except ValueError as e:
+                        return self._send(400, {"error": str(e)})
+                if u.path == "/api/trash":
+                    return self._send(200, app.trash_list(q.get("path", ["trash:/"])[0], q.get("origin", [""])[0], int(q.get("offset", ["0"])[0] or 0)))
+                if u.path == "/api/trash/open":
+                    return self._trash_open(q.get("path", [""])[0])
+                if u.path == "/api/archive/file":
+                    from . import archive
+                    try:
+                        ap, parts = archive.safe_abs(app.eng, q.get("rel", [""])[0])
+                    except ValueError as e:
+                        return self._send(400, {"error": str(e)})
+                    if len(parts) < 2 or not os.path.isfile(ap):
+                        return self._send(404, {"error": "нет такого файла в архиве"})
+                    return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
+                if u.path == "/api/trash_import":
+                    return self._send(200, dict(app.eng.trash_imp))
+                if u.path == "/api/log":
+                    n = min(int(q.get("n", ["300"])[0]), 600)
+                    return self._send(200, {"lines": list(app.ring.buf)[-n:]})
+                self._send(404, {"error": "не найдено"})
+            except KeyError:
+                self._send(404, {"error": "папки нет в облаке"})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return                      # браузер закрыл соединение, не дождавшись ответа (перезагрузка страницы, смена вкладки)
+            except Exception as e:
+                if not app.eng.api.store.token():
+                    return self._send(502, {"error": "нужен вход в Яндекс (вкладка «Аккаунт»)"})
+                log.warning("веб GET %s: %s", self.path, e)
+                self._send(502, {"error": str(e)})
+
+        def do_POST(self):
+            app.api.limiter.tl.prio = True
+            if not self._auth():
+                return
+            if self.headers.get("X-YD") != "1":
+                return self._send(403, {"error": "нет заголовка X-YD"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                path = urlparse(self.path).path
+                if path == "/api/upload":                 # тело запроса: сами байты файла
+                    qs = parse_qs(urlparse(self.path).query)
+                    return self._send(200, app.upload(qs.get("path", ["/"])[0], qs.get("name", [""])[0],
+                                                      self.rfile.read, n))
+                body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
+                if path == "/api/select":
+                    app.select(body["path"], body["selected"])
+                elif path == "/api/pin":
+                    app.pin(body["path"], body["pinned"])
+                elif path == "/api/rescan":
+                    app.eng.request_cycle(full=True)
+                elif path == "/api/settings":
+                    return self._send(200, app.save_settings(body["values"], body.get("mirror_action")))
+                elif path == "/api/open":
+                    return self._send(200, {"id": app.open_start(body["path"])})
+                elif path == "/api/jobs/cancel":
+                    app.job_cancel(body["id"])
+                elif path == "/api/auth/app":
+                    app.api.store.set_app(body["client_id"], body.get("client_secret", ""))
+                elif path == "/api/auth/code":
+                    app.auth_code(body["code"])
+                elif path == "/api/auth/start":
+                    return self._send(200, app.auth_start())
+                elif path == "/api/auth/logout":
+                    app.api.store.logout()
+                    app._who = (0.0, "", None)
+                elif path == "/api/restart":
+                    self._send(200, {"ok": True})
+                    log.warning("веб: перезапуск по запросу")
+                    threading.Timer(0.5, lambda: os._exit(3)).start()
+                    return
+                elif path == "/api/confirm_delete":
+                    app.eng.allow_big_delete()
+                elif path == "/api/archive_ack":
+                    app.eng.archive_ack()
+                elif path == "/api/held_remote":
+                    self._send(200, {"ok": True, "n": app.eng.apply_held_remote(bool(body.get("delete")))})
+                    return
+                elif path == "/api/empty/scan":
+                    app.empty_scan()
+                elif path == "/api/empty/delete":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.empty_delete(paths[:2000]))
+                elif path == "/api/index_all":
+                    app.eng.request_index_all()
+                elif path == "/api/archive/restore" or path == "/api/archive/purge":
+                    from . import archive
+                    rels = body.get("rels")
+                    if not isinstance(rels, list) or not rels:
+                        raise ValueError("rels")
+                    rels = [str(x) for x in rels[:500]]
+                    if path.endswith("restore"):
+                        res = archive.restore(app.eng, rels)
+                        app.cache.clear()
+                    else:
+                        res = archive.purge(app.eng, rels)
+                    return self._send(200, res)
+                elif path == "/api/trash_import":
+                    from . import trashsync
+                    act = str(body.get("action", ""))
+                    if act == "stop":
+                        trashsync.stop(app.eng)
+                        return self._send(200, {"ok": True})
+                    if act not in ("scan", "download"):
+                        raise ValueError("action")
+                    return self._send(200, {"ok": trashsync.start(app.eng, act)})
+                elif path == "/api/trash/restore" or path == "/api/trash/purge":
+                    ids = body.get("ids")
+                    if not isinstance(ids, list) or not ids:
+                        raise ValueError("ids")
+                    return self._send(200, app.trash_act(path.rsplit("/", 1)[1], ids[:200]))
+                elif path == "/api/fs/mkdir":
+                    if want is None and self.client_address[0] not in ("127.0.0.1", "::1"):
+                        return self._send(403, {"error": "без пароля создавать папки можно только с этого компьютера"})
+                    return self._send(200, app.fs_mkdir(str(body.get("parent", "")), str(body.get("name", ""))))
+                elif path == "/api/unlink":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.unlink([str(x) for x in paths[:200]]))
+                elif path == "/api/mkdir":
+                    return self._send(200, app.mkdir(str(body.get("parent", "/")), str(body.get("name", ""))))
+                elif path == "/api/rename":
+                    return self._send(200, app.rename(str(body.get("path", "")), str(body.get("name", ""))))
+                elif path == "/api/paste":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.paste(str(body.get("mode", "")), paths[:200], str(body.get("dest", "/"))))
+                elif path == "/api/link":
+                    return self._send(200, app.link(str(body.get("path", ""))))
+                elif path == "/api/retry":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.retry(paths[:200]))
+                elif path == "/api/reread":
+                    return self._send(200, app.reread(str(body.get("path", ""))))
+                elif path == "/api/download":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.download(paths[:200]))
+                elif path == "/api/remove":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.remove(paths[:200]))
+                elif path == "/api/up_confirm":
+                    what = body.get("what")
+                    if what == "upload":
+                        app.eng.up.confirm_upload()
+                    elif what == "delete":
+                        app.eng.up.confirm_delete()
+                    elif what == "restore":
+                        app.eng.up.restore_held()
+                    else:
+                        raise ValueError("what")
+                else:
+                    return self._send(404, {"error": "не найдено"})
+                self._send(200, {"ok": True})
+            except AuthError as e:
+                self._send(400, {"error": str(e)})
+            except (KeyError, ValueError) as e:
+                self._send(400, {"error": "неверный запрос: %s" % e})
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+            except Exception as e:
+                log.warning("веб POST %s: %s", self.path, e)
+                self._send(500, {"error": str(e)})
+
+    return H
+
+
+def start(cfg, eng, db, sel, api):
+    sys.setswitchinterval(0.001)       # меньше ожидание GIL у потоков, которых много и которые часто засыпают на вводе-выводе
+    app = App(cfg, eng, db, sel, api)
+    host, port = cfg["web_host"], int(cfg["web_port"])
+    pw = cfg["web_password"]
+    if host not in ("127.0.0.1", "localhost", "::1") and not pw:
+        log.warning("веб-интерфейс открыт в сеть (%s) без пароля: задай web_password в config.toml", host)
+    srv = ThreadingHTTPServer((host, port), make_handler(app, cfg["web_user"], pw))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True, name="web").start()
+    log.info("веб-интерфейс: http://%s:%d/", host, port)
+    return srv, app
