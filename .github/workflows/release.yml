@@ -24,6 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Версия в коде совпадает с меткой
+        run: |
+          VER=$(python3 -c "import re;print(re.search(r'__version__ = \"(.+?)\"',open('ydsync/__init__.py').read()).group(1))")
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$VER" ]; then
+            echo "Метка ${GITHUB_REF_NAME} не совпадает с __version__ = $VER (ydsync/__init__.py)" >&2
+            exit 1
+          fi
+
       - name: Инструменты сборки
         run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm createrepo-c apt-utils dpkg-dev
 
@@ -70,6 +78,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: Пароль приложения в образ (только при сборке)
+        if: env.YDSYNC_CLIENT_SECRET != ''
         run: sh packaging/embed-secret.sh
 
       - name: Метки образа

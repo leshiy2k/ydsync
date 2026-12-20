@@ -83,7 +83,7 @@ docker run -d --name ydsync --restart unless-stopped --user 1000:100 -p 8384:838
   ghcr.io/leshiy2k/ydsync:latest
 ```
 
-`--user` должен совпадать с владельцем папок (`chown -R 1000:100 …`); `TZ=UTC-5` даёт в журнале местное время UTC+5. Значения из `config.toml` читаются при запуске: после правки `docker restart ydsync`. Правки `selection.txt` подхватываются сами. Команды в контейнере: `docker exec ydsync python -m ydsync status`.
+`--user` должен совпадать с владельцем папок (`chown -R 1000:100 …`); `TZ` задаёт часовой пояс журнала: можно именем зоны (`Asia/Almaty`, `Europe/Moscow`) или записью POSIX (`UTC-5` даёт местное время UTC+5, знак обратный). Значения из `config.toml` читаются при запуске: после правки `docker restart ydsync`. Правки `selection.txt` подхватываются сами. Команды в контейнере: `docker exec ydsync python -m ydsync status`.
 
 ### Сборка из исходников (Docker)
 
@@ -174,6 +174,10 @@ cd /каталог/с/исходниками && docker build -t ydsync .
 - Файл, изменённый в облаке, перезаписывается в зеркале. Менять файлы в зеркале руками не нужно.
 - Программа работает только в каталогах зеркала и архива из своей конфигурации.
 - Если рядом идёт ресинк другой программой (например, rclone), оставь `rps_max = 6` и `scan_workers = 4`.
+
+## Лицензия
+
+MIT, текст в файле [LICENSE](LICENSE).
 
 ## Тесты
 

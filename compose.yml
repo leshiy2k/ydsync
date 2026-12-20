@@ -8,7 +8,7 @@ services:
     ports:
       - "8384:8384"
     environment:
-      TZ: UTC+5
+      TZ: Asia/Almaty  # часовой пояс журнала (имя зоны или POSIX, напр. UTC-5 = UTC+5)
       YDSYNC_WEB_PASSWORD: ${YDSYNC_WEB_PASSWORD:?задай пароль веб-интерфейса в .env}
     volumes:
       - ./config:/config                     # база, токен, выбор папок
