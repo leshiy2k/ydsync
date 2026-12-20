@@ -97,7 +97,7 @@ docker logs -f ydsync
 4. Settings -> Pages -> Source: **GitHub Actions**.
 5. `git tag v0.25.0 && git push --tags`. После первой сборки образ в Packages по умолчанию приватный: Package settings -> Change visibility -> Public.
 
-Установка у пользователей: страница `https://<аккаунт>.github.io/<репозиторий>/` (там же команды для Ubuntu/Debian/Mint и РЕД ОС/RHEL/CentOS). Docker: `compose.yml` из репозитория (`ghcr.io/<аккаунт>/ydsync`).
+Пакеты из Releases подключают репозиторий сами при установке. Установка у пользователей: страница `https://<аккаунт>.github.io/<репозиторий>/` (там же команды для Ubuntu/Debian/Mint и РЕД ОС/RHEL/CentOS). Docker: `compose.yml` из репозитория (`ghcr.io/<аккаунт>/ydsync`).
 
 Скрипт `packaging/repo/make-repos.sh` собирает репозитории и локально: `GPG_KEY_ID=<отпечаток> bash packaging/repo/make-repos.sh dist site https://адрес`. Метаданные подписаны (`repo_gpgcheck=1` в `.repo`, `signed-by` в APT), сами пакеты нет.
 
@@ -255,6 +255,10 @@ docker rm -f ydsync 2>/dev/null   # если демон уже запущен; �
 
 ## 0.17.2
 - Вкладка «Пустые папки» больше не показывает отдельно выбранные файлы: они попадали в список из-за того, что считались «прочитанными папками». Удаление такого пути теперь отклоняется («это файл, а не папка»).
+
+## 0.25.1
+
+- Пакеты `.deb` и `.rpm`, собранные в GitHub Actions, сами подключают репозиторий (как у Chrome и Яндекс Браузера): `/etc/apt/sources.list.d/ydsync.list` и ключ `/usr/share/keyrings/ydsync.asc` (deb), `/etc/yum.repos.d/ydsync.repo` и `/etc/pki/rpm-gpg/RPM-GPG-KEY-ydsync` (rpm). Достаточно один раз поставить скачанный пакет, дальше обновления приходят через `apt upgrade` и `dnf upgrade`. Файлы источников помечены как конфигурационные: можно править или удалять. При локальной сборке без `YDSYNC_REPO_URL` и `YDSYNC_REPO_KEY` репозиторий в пакет не добавляется.
 
 ## 0.25.0
 

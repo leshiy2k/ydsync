@@ -30,10 +30,7 @@ jobs:
         run: python3 -m pip install pytest && python3 -m pytest -q tests -k "not unmounted_mirror and not mass_delete_guard_confirm"
         continue-on-error: false
 
-      - name: Пакеты deb и rpm
-        run: bash packaging/build.sh dist
-
-      - name: Подписанные репозитории
+      - name: Пакеты deb и rpm (с подключением репозитория) и подписанные репозитории
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -41,7 +38,10 @@ jobs:
           printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
           export GPG_KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10;exit}')
           OWNER=${GITHUB_REPOSITORY_OWNER,,}; REPO=${GITHUB_REPOSITORY#*/}
-          bash packaging/repo/make-repos.sh dist site "https://${OWNER}.github.io/${REPO}"
+          BASE="https://${OWNER}.github.io/${REPO}"
+          gpg --batch --armor --export "$GPG_KEY_ID" > "$RUNNER_TEMP/key.asc"
+          YDSYNC_REPO_URL="$BASE" YDSYNC_REPO_KEY="$RUNNER_TEMP/key.asc" bash packaging/build.sh dist
+          bash packaging/repo/make-repos.sh dist site "$BASE"
           sed -i "s#ghcr.io/OWNER/ydsync#ghcr.io/${OWNER}/ydsync#" site/index.html
           touch site/.nojekyll
 

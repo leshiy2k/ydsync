@@ -23,8 +23,23 @@ install -m 644 packaging/config.toml "$R/usr/share/doc/ydsync/config.toml.exampl
 install -m 644 packaging/ydsync.service "$R/usr/lib/systemd/user/ydsync.service"
 install -m 644 README.md "$R/usr/share/doc/ydsync/README.md"
 
+# Подключение репозитория прямо из пакета (как у Chrome и Яндекс Браузера): нужны адрес и публичный ключ.
+#   YDSYNC_REPO_URL=https://user.github.io/ydsync YDSYNC_REPO_KEY=key.asc bash packaging/build.sh
+REPO_URL=${YDSYNC_REPO_URL:-}; REPO_KEY=${YDSYNC_REPO_KEY:-}; REPO_URL=${REPO_URL%/}
+RPM_REPO_FILES=""
+if [ -n "$REPO_URL" ] && [ -f "$REPO_KEY" ]; then
+  RPM_REPO_FILES=$'%config(noreplace) /etc/yum.repos.d/ydsync.repo\n/etc/pki/rpm-gpg/RPM-GPG-KEY-ydsync'
+fi
+
 # ---- deb ----
 D=$STAGE/deb; cp -a "$R" "$D"; install -d "$D/DEBIAN"
+if [ -n "$RPM_REPO_FILES" ]; then
+  install -d "$D/usr/share/keyrings" "$D/etc/apt/sources.list.d"
+  install -m 644 "$REPO_KEY" "$D/usr/share/keyrings/ydsync.asc"
+  echo "deb [signed-by=/usr/share/keyrings/ydsync.asc] $REPO_URL/apt ./" > "$D/etc/apt/sources.list.d/ydsync.list"
+  chmod 644 "$D/etc/apt/sources.list.d/ydsync.list"
+  echo /etc/apt/sources.list.d/ydsync.list > "$D/DEBIAN/conffiles"
+fi
 cat > "$D/DEBIAN/control" <<EOC
 Package: ydsync
 Version: $VER
@@ -45,7 +60,14 @@ dpkg-deb --root-owner-group -Zxz --build "$D" "$OUT/ydsync_${VER}_all.deb" >/dev
 
 # ---- rpm ----
 T=$STAGE/rpm; mkdir -p "$T"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-tar -C "$R" -czf "$T/SOURCES/ydsync.tar.gz" .
+RR=$STAGE/rpmroot; cp -a "$R" "$RR"
+if [ -n "$RPM_REPO_FILES" ]; then
+  install -d "$RR/etc/yum.repos.d" "$RR/etc/pki/rpm-gpg"
+  install -m 644 "$REPO_KEY" "$RR/etc/pki/rpm-gpg/RPM-GPG-KEY-ydsync"
+  printf '[ydsync]\nname=ydsync\nbaseurl=%s/rpm\nenabled=1\ngpgcheck=0\nrepo_gpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ydsync\n' "$REPO_URL" > "$RR/etc/yum.repos.d/ydsync.repo"
+  chmod 644 "$RR/etc/yum.repos.d/ydsync.repo"
+fi
+tar -C "$RR" -czf "$T/SOURCES/ydsync.tar.gz" .
 cat > "$T/SPECS/ydsync.spec" <<EOC
 Name: ydsync
 Version: $VER
@@ -84,6 +106,7 @@ exit 0
 /usr/share/icons/hicolor/scalable/apps/ydsync.svg
 /usr/lib/systemd/user/ydsync.service
 /usr/share/doc/ydsync
+$RPM_REPO_FILES
 EOC
 rpmbuild -bb --define "_topdir $T" "$T/SPECS/ydsync.spec" >/dev/null
 cp "$T"/RPMS/noarch/*.rpm "$OUT/"
