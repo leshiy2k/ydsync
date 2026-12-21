@@ -93,6 +93,7 @@ class Api:
         self.limiter = limiter or RateLimiter(cfg["rps_start"], cfg["rps_min"], cfg["rps_max"])
         self.stats = {"429": 0, "5xx": 0, "net": 0}
         self.by429 = {}
+        self.byerr = {}      # 5xx и сетевые ошибки: ключ «5xx resources» / «сеть TimeoutError resources»
 
     @property
     def token(self):
@@ -105,6 +106,14 @@ class Api:
         except Exception:
             key = "?"
         self.by429[key] = self.by429.get(key, 0) + 1
+
+    def _tallyerr(self, kind, url):
+        try:
+            key = urllib.parse.urlparse(url).path.replace("/v1/disk", "", 1).strip("/") or "disk"
+        except Exception:
+            key = "?"
+        k = kind + " " + key
+        self.byerr[k] = self.byerr.get(k, 0) + 1
 
     def _get_json(self, url, tries=8, timeout=30):
         last = "нет ответа"
@@ -145,10 +154,12 @@ class Api:
                     wait = ra or wait
                 else:
                     self.stats["5xx"] += 1
+                    self._tallyerr("5xx", url)
                 log.debug("HTTP %d, попытка %d", e.code, attempt + 1)
             except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError,
                     json.JSONDecodeError) as e:
                 self.stats["net"] += 1
+                self._tallyerr("сеть " + type(e).__name__, url)
                 last = type(e).__name__ + (" (таймаут %d с)" % timeout if isinstance(e, (socket.timeout, TimeoutError)) else "")
                 log.debug("сеть: %s, попытка %d", type(e).__name__, attempt + 1)
             if attempt + 1 < tries:
@@ -190,10 +201,12 @@ class Api:
                     wait = ra or wait
                 elif e.code >= 500:
                     self.stats["5xx"] += 1
+                    self._tallyerr("5xx", url)
                 else:
                     raise ApiError("HTTP %d: %s" % (e.code, url.split("?")[0]), e.code)
-            except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, json.JSONDecodeError):
+            except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
                 self.stats["net"] += 1
+                self._tallyerr("сеть " + type(e).__name__, url)
             if attempt < 5:
                 time.sleep(wait + random.random())
         raise ApiError("не удалось выполнить запрос после повторов")

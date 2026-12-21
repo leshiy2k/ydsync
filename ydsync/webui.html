@@ -185,7 +185,15 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
         <div class="xstatus" id="arstatus"></div>
       </div>
     </div></div></section>
-  <section id="tab-log" style="display:none"><pre class="log" id="logbox"></pre></section>
+  <section id="tab-log" style="display:none">
+    <div class="xtool" style="position:static;box-shadow:none">
+      <select id="lgLevel"><option value="all">Все записи</option><option value="warning">Предупреждения и ошибки</option><option value="error">Только ошибки</option></select>
+      <input id="lgQ" placeholder="Текст (несколько слов: все сразу)" style="width:230px">
+      <label class="meta" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="lgQuiet" checked style="width:auto">без статистики загрузки</label>
+      <select id="lgN"><option>200</option><option selected>400</option><option>1000</option><option>3000</option></select>
+      <button id="lgClear">Сбросить</button><span class="meta" id="lgInfo"></span>
+    </div>
+    <pre class="log" id="logbox"></pre></section>
 </main>
 <div id="histbox" style="display:none;position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.45)">
   <div style="position:absolute;left:50%;top:6vh;transform:translateX(-50%);width:min(900px,96vw);max-height:86vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px">
@@ -319,7 +327,9 @@ async function refreshStatus() {
   if (s.no_login) b.append(h("div", {class: "banner", text: "Нет входа в Яндекс: открой вкладку «Аккаунт» и нажми «Войти»."}));
   if (s.fatal) b.append(h("div", {class: "banner bad", text: "Остановлено: " + s.fatal}));
   const ea = s.errors_api;
-  if (ea["5xx"] + ea.net > 50) b.append(h("div", {class: "banner", text: "Много сетевых ошибок: сеть " + ea.net + ", 5xx " + ea["5xx"] + ". Смотри журнал."}));
+  if (ea["5xx"] + ea.net > 50) b.append(h("div", {class: "banner", style: "cursor:pointer", title: "Открыть журнал с предупреждениями и ошибками",
+    text: "Много сетевых ошибок: сеть " + ea.net + ", 5xx " + ea["5xx"] + ". Нажми, чтобы открыть журнал.",
+    on: {click: () => openLog("warning", "")}}));
 }
 
 // ---------- проводник: дерево слева, таблица справа ----------
@@ -1103,10 +1113,23 @@ $("accout").addEventListener("click", async () => { if (confirm("Выйти? Т�
 
 // ---------- журнал и вкладки ----------
 async function loadLog() {
-  const j = await api("/api/log?n=400"), b = $("logbox");
+  const qs = "n=" + $("lgN").value + "&level=" + $("lgLevel").value + "&quiet=" + ($("lgQuiet").checked ? 1 : 0)
+    + "&q=" + encodeURIComponent($("lgQ").value.trim());
+  const j = await api("/api/log?" + qs), b = $("logbox");
   const atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
-  b.textContent = j.lines.join("\n");
+  b.textContent = j.lines.length ? j.lines.join("\n") : "Нет записей по такому фильтру.";
+  $("lgInfo").textContent = "показано " + j.lines.length + ", в памяти " + j.total + ", из них предупреждений и ошибок " + j.errors;
   if (atEnd) b.scrollTop = b.scrollHeight;
+}
+let lgTimer = null;
+function lgChanged() { clearTimeout(lgTimer); lgTimer = setTimeout(() => loadLog().then(() => { $("logbox").scrollTop = 1e9; }), 300); }
+for (const id of ["lgLevel", "lgQuiet", "lgN"]) $(id).addEventListener("change", lgChanged);
+$("lgQ").addEventListener("input", lgChanged);
+$("lgClear").addEventListener("click", () => { $("lgLevel").value = "all"; $("lgQ").value = ""; $("lgQuiet").checked = true; lgChanged(); });
+// открыть «Журнал» с готовым фильтром (из плашек)
+function openLog(level, q) {
+  $("lgLevel").value = level || "all"; $("lgQ").value = q || ""; $("lgQuiet").checked = true;
+  document.querySelector('nav.tabs button[data-t="log"]').click();
 }
 document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("click", () => {
   tab = b.dataset.t;

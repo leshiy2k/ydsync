@@ -3,7 +3,7 @@
 Страница (webui.html) ходит в JSON API:
   GET  /api/tree?path=/папка     содержимое папки с состоянием выбора/закрепления/скачивания
   GET  /api/status               состояние демона, скорость, итоги
-  GET  /api/log                  последние строки журнала
+  GET  /api/log                  строки журнала (?n=, level=all|warning|error, q=текст, quiet=1)
   POST /api/select  {path, selected}   поставить/снять синхронизацию (как галочка в клиенте Windows)
   POST /api/pin     {path, pinned}     закрепить («всегда скачано») / снять закрепление
   POST /api/rescan                     полный обход сейчас
@@ -47,16 +47,39 @@ ACTIVE_TYPES = {"text/html", "image/svg+xml", "application/xhtml+xml", "applicat
 
 
 class LogRing(logging.Handler):
-    def __init__(self, n=600):
+    """Журнал в памяти: общий буфер и отдельный список предупреждений и ошибок, чтобы их не вытесняла статистика."""
+    NOISE = ("загрузка: ", "429 по методам")      # периодические строки статистики (раз в 30 с)
+
+    def __init__(self, n=5000, nerr=2000):
         super().__init__()
-        self.buf = collections.deque(maxlen=n)
+        self.buf = collections.deque(maxlen=n)          # строки
+        self.errs = collections.deque(maxlen=nerr)      # строки уровня WARNING и выше
         self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
 
     def emit(self, rec):
         try:
-            self.buf.append(self.format(rec))
+            line = self.format(rec)
+            self.buf.append(line)
+            if rec.levelno >= logging.WARNING:
+                self.errs.append(line)
         except Exception:
             pass
+
+    def query(self, n=400, level="all", q="", quiet=False):
+        """Последние n строк: level all/warning/error, q - подстрока без учёта регистра (несколько слов: все сразу),
+        quiet - скрыть периодическую статистику."""
+        if level in ("warning", "error"):
+            src = list(self.errs)
+            if level == "error":
+                src = [l for l in src if " ERROR " in l or " CRITICAL " in l]
+        else:
+            src = list(self.buf)
+        if quiet:
+            src = [l for l in src if not any(x in l for x in self.NOISE)]
+        words = [w for w in (q or "").lower().split() if w]
+        if words:
+            src = [l for l in src if all(w in l.lower() for w in words)]
+        return src[-n:]
 
 
 class App:
@@ -1038,8 +1061,10 @@ def make_handler(app, user, password):
                 if u.path == "/api/trash_import":
                     return self._send(200, dict(app.eng.trash_imp))
                 if u.path == "/api/log":
-                    n = min(int(q.get("n", ["300"])[0]), 600)
-                    return self._send(200, {"lines": list(app.ring.buf)[-n:]})
+                    n = max(1, min(int(q.get("n", ["300"])[0]), 5000))
+                    lines = app.ring.query(n, q.get("level", ["all"])[0], q.get("q", [""])[0][:200],
+                                           q.get("quiet", ["0"])[0] == "1")
+                    return self._send(200, {"lines": lines, "total": len(app.ring.buf), "errors": len(app.ring.errs)})
                 self._send(404, {"error": "не найдено"})
             except KeyError:
                 self._send(404, {"error": "папки нет в облаке"})

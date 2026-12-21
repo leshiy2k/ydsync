@@ -159,6 +159,43 @@ class TestWeb(Base):
         self.assertIsInstance(st["active"], list)
         self.assertTrue(any("снят выбор" in l for l in self.get("/api/log")["lines"]))
 
+    def test_log_filters(self):
+        import logging
+        lg = logging.getLogger("ydsync")
+        lg.warning("тест-фильтр: сбой сети alpha beta")
+        lg.error("тест-фильтр: ошибка записи alpha")
+        lg.info("тест-фильтр: обычная запись gamma")
+        lg.info("загрузка: 0.0 МБ/с, 0.0 файлов/с тест-фильтр")
+        lg.info("429 по методам: resources=1 тест-фильтр")
+        def g(**kw):
+            d = {"q": "тест-фильтр"}
+            d.update(kw)
+            return self.get("/api/log?" + urllib.parse.urlencode(d))["lines"]
+        self.assertEqual(len(g()), 5)
+        self.assertEqual(len(g(quiet=1)), 3)
+        w = g(level="warning")
+        self.assertEqual(len(w), 2)
+        self.assertTrue(all(" WARNING " in l or " ERROR " in l for l in w))
+        e = g(level="error")
+        self.assertEqual(len(e), 1)
+        self.assertIn("ошибка записи", e[0])
+        self.assertEqual(len(g(q="тест-фильтр ALPHA")), 2)           # несколько слов: все сразу, без учёта регистра
+        self.assertEqual(g(q="тест-фильтр gamma", quiet=1)[0].split(" ", 3)[3][:11], "тест-фильтр")
+        j = self.get("/api/log?n=1")
+        self.assertEqual(len(j["lines"]), 1)
+        self.assertGreaterEqual(j["errors"], 2)
+
+    def test_log_errors_not_pushed_out_by_noise(self):
+        ring = web.LogRing(n=50, nerr=20)
+        mk = lambda lvl, m: __import__("logging").LogRecord("ydsync", lvl, "x", 1, m, None, None)
+        ring.emit(mk(30, "важная ошибка"))
+        for i in range(200):
+            ring.emit(mk(20, "загрузка: %d" % i))
+        self.assertEqual(len(ring.buf), 50)
+        self.assertEqual(len(ring.query(100, "all")), 50)
+        self.assertEqual(len(ring.query(100, "warning")), 1)        # общий буфер забит статистикой, ошибка сохранилась
+        self.assertEqual(ring.query(100, "all", quiet=True), [])
+
     def test_settings(self):
         cp = os.path.join(self.tmp, "config.toml")
         with open(cp, "w", encoding="utf-8") as f:

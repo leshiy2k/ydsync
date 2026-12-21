@@ -12,6 +12,7 @@ class Fake:
         self.files = {}      # путь -> bytes
         self.dirs = {"/"}
         self.rev = 1000
+        self.fail_5xx = 0    # сколько ближайших запросов к resources вернуть 503
         self.fail_429 = 0    # сколько ближайших запросов к resources вернуть 429
         self.requests = 0
         self.recent = []
@@ -111,6 +112,12 @@ class Fake:
                         self.headers.get("Authorization", "")[6:] == fake.reject_token:
                     return self._json(401, {"error": "Unauthorized"})
                 fake.requests += 1
+                if fake.fail_5xx > 0 and u.path.endswith("/resources"):
+                    fake.fail_5xx -= 1
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if fake.fail_429 > 0 and u.path.endswith("/resources"):
                     fake.fail_429 -= 1
                     self.send_response(429)

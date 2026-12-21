@@ -229,6 +229,15 @@ class TestSync(Base):
         self.assertTrue(self.eng.cycle(full=True))
         self.assertEqual(self.tree(), {"/a/f1.txt"})
 
+    def test_5xx_counted_by_method(self):
+        self.fake.put("/a/f1.txt", b"1")
+        self.rules("+ /a\n")
+        self.fake.fail_5xx = 2
+        self.assertTrue(self.eng.cycle(full=True))
+        self.assertEqual(self.tree(), {"/a/f1.txt"})
+        self.assertEqual(self.eng.api.stats["5xx"], 2)
+        self.assertEqual(self.eng.api.byerr.get("5xx resources"), 2)
+
     def test_dry_run_changes_nothing(self):
         self.fake.put("/a/f1.txt", b"one")
         self.rules("+ /a\n")

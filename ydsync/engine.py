@@ -1148,6 +1148,7 @@ class Engine:
     def _reporter(self, stop):
         """Раз в 30 с пишет в лог скорость загрузки и состояние лимитера (диагностика)."""
         lb, lf, lt = self.bytes_done, self.files_done, time.monotonic()
+        last_err = dict(self.api.byerr)
         while not stop.wait(30):
             now = time.monotonic()
             with self.stat_lock:
@@ -1163,6 +1164,12 @@ class Engine:
             if st["429"]:
                 log.info("429 по методам: %s", ", ".join("%s=%d" % kv for kv in sorted(
                     self.api.by429.items(), key=lambda kv: -kv[1])[:5]))
+            cur = dict(self.api.byerr)
+            d = {k: v - last_err.get(k, 0) for k, v in cur.items() if v - last_err.get(k, 0) > 0}
+            last_err = cur
+            if d:
+                log.warning("ошибки Яндекса за 30 с: %s", ", ".join("%s=%d" % kv for kv in sorted(
+                    d.items(), key=lambda kv: -kv[1])[:6]))
             lb, lf, lt = b, f, now
 
     def reconcile(self):
