@@ -171,6 +171,38 @@ class Engine:
         self.index_state = "done"
         log.info("весь диск прочитан: индекс готов для поиска")
 
+    def drop_rules(self, dead):
+        for d in dead:
+            self.sel.forget_subtree(d)
+            for x in [x for x in self.db.pins() if x == d or x.startswith(d + "/")]:
+                self.db.pin_del(x)
+        self.reload_pins()
+        for d in dead:
+            log.info("правило выбора убрано: %s больше нет в облаке", d)
+            self.ev("правило убрано (нет в облаке)", d)
+
+    def drop_rules_now(self, paths):
+        """Сразу после обнаружения удаления в облаке: если для пути (или внутри него) есть правило или закрепление,
+        одним запросом убеждаемся, что пути правда нет (404), и убираем правила, не дожидаясь общей проверки."""
+        if self.dry:
+            return
+        try:
+            rp = {r for r, inc in self.sel.rules} | set(self.pins)
+            dead = []
+            for p in paths:
+                if p == "/" or not any(r == p or r.startswith(p + "/") for r in rp):
+                    continue
+                if len(dead) >= 50:
+                    break                               # массовое удаление: остальное сделает общая проверка
+                if self.api.meta(p) is None:
+                    dead.append(p)
+            if dead:
+                self.drop_rules(dead)
+        except ApiError:
+            pass                                        # не уверены: правила остаются до общей проверки
+        except Exception:
+            log.exception("снятие правил удалённого пути")
+
     def prune_dead_rules(self, limit=3000):
         """Правила выбора (selection.txt) и закрепления для путей, которых в облаке больше нет (удалены на сайте, в другом
         клиенте и т. п.), убираются: иначе родительская папка вечно помечена как частично синхронизируемая.
@@ -206,14 +238,7 @@ class Engine:
             log.warning("проверка правил выбора: в облаке не найдено %d из %d путей; похоже на сбой, правила не трогаю",
                         len(dead), len(paths))
             return 0                                    # следующая проверка по расписанию (раз в 6 ч)
-        for d in dead:
-            self.sel.forget_subtree(d)
-            for x in [x for x in self.db.pins() if x == d or x.startswith(d + "/")]:
-                self.db.pin_del(x)
-        self.reload_pins()
-        for d in dead:
-            log.info("правило выбора убрано: %s больше нет в облаке", d)
-            self.ev("правило убрано (нет в облаке)", d)
+        self.drop_rules(dead)
         return len(dead)
 
     def compact_selection(self):
@@ -612,6 +637,7 @@ class Engine:
             self.db.del_subtree(p)
             self.db.dlq_del_subtree(p)
             self.db.fail_del_subtree(p)
+        self.drop_rules_now(paths)
         policy = self.cfg["on_remote_delete"]
         if policy == "delete" and len(rows) > self.cfg["max_delete"] and not self.dry:
             held = self.held_remote()

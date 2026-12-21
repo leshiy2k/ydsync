@@ -261,6 +261,24 @@ class TestSync(Base):
         self.assertFalse(self.sel.has_include_below("/a"))
         self.assertTrue(self.sel.has_include_below("/"))   # /keep жив
 
+    def test_rules_dropped_right_after_removal_seen(self):
+        self.fake.put("/a/sub/f.txt", b"1")
+        self.fake.put("/a/f2.txt", b"2")
+        self.rules("+ /a/sub\n+ /a/sub/f.txt\n+ /a/f2.txt\n")
+        self.eng.cycle(full=True)
+        self.fake.delete("/a/sub/f.txt")
+        self.eng.rules_checked = __import__("time").time()     # общая проверка по расписанию не успеет: снимать должно само обнаружение
+        self.eng.cycle(full=False, force=True)
+        txt = open(self.sel_path, encoding="utf-8").read()
+        self.assertNotIn("/a/sub/f.txt", txt)
+        self.assertIn("+ /a/sub\n", txt)
+        self.fake.delete("/a/sub")
+        self.eng.rules_checked = __import__("time").time()
+        self.eng.cycle(full=False, force=True)
+        txt = open(self.sel_path, encoding="utf-8").read()
+        self.assertNotIn("/a/sub", txt)
+        self.assertIn("+ /a/f2.txt", txt)
+
     def test_rules_not_dropped_on_api_error(self):
         from ydsync.api import ApiError
         self.fake.put("/a/f.txt", b"1")
