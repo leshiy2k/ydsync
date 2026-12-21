@@ -25,8 +25,20 @@ except ImportError:
 
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "ydsync", "tray.json")
 DISK_URL = "https://disk.yandex.ru/client/disk"
-CHROMIUM_LIKE = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "yandex-browser",
-                 "yandex-browser-stable", "microsoft-edge", "brave-browser")
+# snap-chromium (Ubuntu) не может работать с профилем в ~/.config и сразу закрывается, поэтому он последний
+CHROMIUM_LIKE = ("google-chrome", "google-chrome-stable", "yandex-browser", "yandex-browser-stable",
+                 "microsoft-edge", "brave-browser", "chromium", "chromium-browser")
+
+
+def _is_snap(exe):
+    try:
+        if os.path.realpath(exe).startswith("/snap/") or exe.startswith("/snap/"):
+            return True
+        with open(exe, "rb") as f:
+            head = f.read(4096)
+        return head[:2] == b"#!" and b"snap" in head
+    except OSError:
+        return False
 
 
 def open_app_window(url):
@@ -34,14 +46,19 @@ def open_app_window(url):
     Нет такого браузера (например, только Firefox) — открываем обычной вкладкой."""
     for name in CHROMIUM_LIKE:
         exe = shutil.which(name)
-        if not exe:
+        if not exe or _is_snap(exe):
             continue
         prof = os.path.join(os.path.expanduser("~"), ".config", "ydsync", "app-profile")
         try:
             os.makedirs(prof, exist_ok=True)
-            subprocess.Popen([exe, "--app=" + url, "--user-data-dir=" + prof, "--no-first-run",
-                              "--no-default-browser-check", "--class=ydsync"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            p = subprocess.Popen([exe, "--app=" + url, "--user-data-dir=" + prof, "--no-first-run",
+                                  "--no-default-browser-check", "--class=ydsync"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                if p.wait(timeout=1.5) != 0:          # закрылся сразу с ошибкой — пробуем следующий
+                    continue
+            except subprocess.TimeoutExpired:
+                pass
             return True
         except OSError:
             continue
