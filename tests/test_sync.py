@@ -279,6 +279,40 @@ class TestSync(Base):
         self.assertNotIn("/a/sub", txt)
         self.assertIn("+ /a/f2.txt", txt)
 
+    def test_truncated_listing_is_not_deletion(self):
+        from ydsync.api import ApiError
+        for i in range(25):
+            self.fake.put("/a/f%02d.txt" % i, b"x")
+        self.rules("+ /a\n")
+        self.eng.cycle(full=True)
+        self.assertEqual(len(self.tree()), 25)
+        real = self.eng.api._get_json
+        calls = []
+
+        def truncated(url, *a, **k):               # Яндекс обрывает список: 10 элементов из 25, дальше пустая страница
+            d = real(url, *a, **k)
+            emb = d.get("_embedded")
+            if emb and "/resources?" in url and "offset=0" in url and not calls:
+                calls.append(1)
+                emb["items"] = emb["items"][:10]
+            return d
+        self.eng.api._get_json = truncated
+        self.eng.cycle(full=True)
+        self.eng.api._get_json = real
+        self.assertEqual(len(self.tree()), 25)      # ничего не ушло в архив
+        self.assertFalse(os.path.isdir(self.cfg["archive_root"]) and os.listdir(self.cfg["archive_root"]))
+
+    def test_mass_removal_confirmed_is_applied(self):
+        for i in range(25):
+            self.fake.put("/a/f%02d.txt" % i, b"x")
+        self.fake.put("/a/keep.txt", b"k")
+        self.rules("+ /a\n")
+        self.eng.cycle(full=True)
+        for i in range(25):
+            self.fake.delete("/a/f%02d.txt" % i)
+        self.eng.cycle(full=True)
+        self.assertEqual(self.tree(), {"/a/keep.txt"})
+
     def test_rules_not_dropped_on_api_error(self):
         from ydsync.api import ApiError
         self.fake.put("/a/f.txt", b"1")

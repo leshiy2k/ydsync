@@ -46,6 +46,9 @@ PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webui.html")
 ACTIVE_TYPES = {"text/html", "image/svg+xml", "application/xhtml+xml", "application/xml", "text/xml", "application/x-shockwave-flash"}
 
 
+AUTH_LOCK = threading.Lock()
+
+
 class LogRing(logging.Handler):
     """Журнал в памяти: общий буфер и отдельный список предупреждений и ошибок, чтобы их не вытесняла статистика."""
     NOISE = ("загрузка: ", "429 по методам")      # периодические строки статистики (раз в 30 с)
@@ -914,7 +917,8 @@ def make_handler(app, user, password):
             if hmac.compare_digest(got.encode("utf-8"), want.encode("utf-8")):
                 return True
             if got:
-                time.sleep(1.0)         # неверный пароль: замедляем перебор
+                with AUTH_LOCK:         # одна общая очередь: параллельные попытки перебора не обходят паузу
+                    time.sleep(1.0)     # неверный пароль: замедляем перебор
             self._send(401, {"error": "нужен вход"}, extra={"WWW-Authenticate": 'Basic realm="ydsync"'})
             return False
 

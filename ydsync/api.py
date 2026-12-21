@@ -441,7 +441,12 @@ class Api:
             items = emb.get("items", [])
             out += items
             offset += 1000
-            if not items or offset >= emb.get("total", 0):
+            total = emb.get("total", 0)
+            if not items or offset >= total:
+                if len(out) < total:
+                    # пустая страница раньше времени или список изменился во время чтения: неполный список нельзя
+                    # принимать, иначе недостающие файлы сочтут удалёнными в облаке
+                    raise ApiError("список папки %s неполный (получено %d из %d), повторю позже" % (path, len(out), total))
                 return out
 
     def download_href(self, path):

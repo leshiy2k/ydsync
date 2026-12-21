@@ -719,6 +719,11 @@ class Engine:
             if t == "dir" and (self.index_mode or self.descend(p)) and (full or old is None or p not in self.scanned):
                 subs.append(p)
         gone = [p for p in existing if p not in seen]
+        if len(gone) >= 20:
+            # много «пропавших» разом: убеждаемся вторым чтением, что список не оказался усечённым или меняющимся
+            again = self.api.list_dir(path)
+            if again is None or {it["name"] for it in again} != {it["name"] for it in items}:
+                raise ApiError("список папки %s изменился при чтении, проверю заново" % path)
         if gone:
             changed = True
             self.remote_removed_many(gone)
