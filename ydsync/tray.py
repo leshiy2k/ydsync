@@ -858,6 +858,35 @@ class Main(QtWidgets.QWidget):
     def settings(self):
         SettingsDialog(self.client, self).exec_()
 
+    def restart_daemon(self):
+        """Меню трея «Перезапустить демон»: службу на этом компьютере перезапускает systemd, иначе просим демон выйти
+        (его поднимает systemd или политика перезапуска Docker на NAS)."""
+        if QtWidgets.QMessageBox.question(self, "ydsync", "Перезапустить демон? Загрузки продолжатся с места остановки.") \
+                != QtWidgets.QMessageBox.Yes:
+            return
+        err = ""
+        done = False
+        if self.client.is_local():
+            try:
+                r = subprocess.run(["systemctl", "--user", "restart", "ydsync.service"], timeout=30,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                done = r.returncode == 0
+                if not done:
+                    err = r.stderr.decode("utf-8", "replace").strip()
+            except (OSError, subprocess.SubprocessError) as e:
+                err = str(e)
+        if not done:
+            try:
+                self.client.call("/api/restart", {})
+                done = True
+            except Exception as e:
+                err = err or str(e)
+        if done:
+            self.l_err.setText("Перезапуск… демон вернётся через несколько секунд.")
+        else:
+            self.l_err.setText("Не удалось перезапустить демон: %s" % err)
+        return done
+
     def rescan(self):
         try:
             self.client.call("/api/rescan", {})
@@ -960,6 +989,7 @@ def main():
     act_show = menu.addAction("Окно состояния")
     act_scan = menu.addAction("Обновить сейчас")
     act_set = menu.addAction("Настройки…")
+    act_restart = menu.addAction("Перезапустить демон")
     menu.addSeparator()
     act_quit = menu.addAction("Выход")
     act_show.triggered.connect(lambda: (win.show(), win.raise_(), win.activateWindow()))
@@ -968,6 +998,13 @@ def main():
     act_dir.triggered.connect(win.open_mirror)
     act_scan.triggered.connect(win.rescan)
     act_set.triggered.connect(win.settings)
+
+    def do_restart():
+        if win.restart_daemon():
+            tray.showMessage("ydsync", "Демон перезапускается…", QtWidgets.QSystemTrayIcon.Information, 4000)
+        elif win.l_err.text():
+            tray.showMessage("ydsync", win.l_err.text(), QtWidgets.QSystemTrayIcon.Warning, 8000)
+    act_restart.triggered.connect(do_restart)
     act_quit.triggered.connect(app.quit)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: act_web.trigger() if r == QtWidgets.QSystemTrayIcon.Trigger else None)
