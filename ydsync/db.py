@@ -337,8 +337,8 @@ class DB:
             "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")]
 
     def unscanned_count(self) -> int:
-        return self.q("SELECT COUNT(*) c FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
-                      "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")[0]["c"]
+        return self.qr("SELECT COUNT(*) c FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
+                       "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")[0]["c"]
 
     def has_unscanned(self) -> bool:
         return bool(self.q("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
@@ -403,7 +403,7 @@ class DB:
         self.x("DELETE FROM dlq WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
 
     def dlq_stats(self):
-        r = self.q("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM dlq", fresh=False)[0]
+        r = self.qr("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM dlq", fresh=False)[0]
         return r["c"], r["s"]
 
     # ---------- файлы, которые не скачиваются ----------
@@ -424,8 +424,8 @@ class DB:
     def fail_count(self, p: str, limit: int):
         """Файлов с исчерпанными попытками в поддереве p."""
         lo, hi = sub_range(p)
-        return self.q("SELECT COUNT(*) c FROM fails WHERE n>=? AND (path=? OR (path>=? AND path<?))",
-                      (limit, p, lo, hi), fresh=False)[0]["c"]
+        return self.qr("SELECT COUNT(*) c FROM fails WHERE n>=? AND (path=? OR (path>=? AND path<?))",
+                       (limit, p, lo, hi), fresh=False)[0]["c"]
 
     def fail_paths(self, p: str):
         lo, hi = sub_range(p)
@@ -550,14 +550,14 @@ class DB:
 
     def subtree_stats(self, p: str):
         lo, hi = sub_range(p)
-        r = self.q("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM nodes "
-                   "WHERE type='file' AND path>=? AND path<?", (lo, hi), fresh=False)[0]
+        r = self.qr("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM nodes "
+                    "WHERE type='file' AND path>=? AND path<?", (lo, hi), fresh=False)[0]
         return r["c"], r["s"]
 
     def local_stats(self, p: str):
         lo, hi = sub_range(p)
-        r = self.q("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM local "
-                   "WHERE path>=? AND path<?", (lo, hi), fresh=False)[0]
+        r = self.qr("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM local "
+                    "WHERE path>=? AND path<?", (lo, hi), fresh=False)[0]
         return r["c"], r["s"]
 
     # ---------- закрепления ----------

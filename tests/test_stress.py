@@ -87,6 +87,35 @@ class TestDbConcurrency(unittest.TestCase):
         self.assertEqual(len(db.q("SELECT 1 FROM local")), W * N)
 
 
+class TestStatsDoNotBlockWriters(unittest.TestCase):
+    def test_aggregate_reads_do_not_wait_for_global_lock(self):
+        """Тяжёлые подсчёты для веб-интерфейса идут отдельным соединением: пока общий замок занят, они отвечают."""
+        tmp = tempfile.mkdtemp()
+        db = DB(os.path.join(tmp, "t.db"))
+        db.put_nodes([("/a/f%d" % i, "/a", "file", "m", 10, "t") for i in range(50)])
+        db.flush()
+        got = []
+        release = threading.Event()
+
+        def holder():
+            with db.lock:
+                release.wait(20)
+        h = threading.Thread(target=holder, daemon=True)
+        h.start()
+        time.sleep(0.2)
+
+        def reader():
+            got.append((db.subtree_stats("/a"), db.local_stats("/a"), db.dlq_stats()))
+        th = threading.Thread(target=reader, daemon=True)
+        th.start()
+        th.join(5)
+        alive = th.is_alive()
+        release.set()
+        h.join(5)
+        self.assertFalse(alive, "подсчёт ждёт общий замок базы")
+        self.assertEqual(got[0][0], (50, 500))
+
+
 class TestEngineUnderLoad(Base):
     def test_cycles_with_web_selection_and_cloud_changes(self):
         for d in ("a", "b", "c"):

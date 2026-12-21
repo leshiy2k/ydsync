@@ -1824,7 +1824,7 @@ class Engine:
             if r["lm"] is not None and r["lm"] == r["md5"] and r["ls"] == r["size"]:
                 ok_n += 1
                 ok_b += r["size"] or 0
-        total = self.db.q("SELECT COUNT(*) c FROM nodes WHERE type='file'")[0]["c"]
+        total = self.db.qr("SELECT COUNT(*) c FROM nodes WHERE type='file'")[0]["c"]
         lf = self.db.meta_get("last_full")
         try:
             lf = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(lf)))
