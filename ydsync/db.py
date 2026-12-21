@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import contextlib
 import logging
 import sqlite3
 import threading
 import time
+from typing import Any, Optional
 
 log = logging.getLogger("ydsync.db")
 
@@ -37,7 +40,7 @@ NODE_UPSERT = """INSERT INTO nodes(path,parent,type,md5,size,modified,lname) VAL
                  md5=excluded.md5, size=excluded.size, modified=excluded.modified, lname=excluded.lname"""
 
 
-def lname(path):
+def lname(path: str):
     """Имя элемента в нижнем регистре (для поиска подстроки без учёта регистра, в том числе кириллицы)."""
     return path.rsplit("/", 1)[-1].lower()
 DIR_UPSERT = """INSERT INTO dirs(path,scanned,hot_until) VALUES(?,?,?)
@@ -45,7 +48,7 @@ DIR_UPSERT = """INSERT INTO dirs(path,scanned,hot_until) VALUES(?,?,?)
                 hot_until=MAX(dirs.hot_until, excluded.hot_until)"""
 
 
-def sub_range(p):
+def sub_range(p: str):
     """Все потомки p лежат в диапазоне [p/, p0), потому что '0' идёт сразу после '/'."""
     return p.rstrip("/") + "/", p.rstrip("/") + "0"
 
@@ -53,21 +56,32 @@ def sub_range(p):
 class DB:
     """Запись метаданных обхода идёт пачками: put_nodes/mark_scanned копят строки в памяти,
     flush() записывает всё одной транзакцией. Сброс происходит по размеру буфера, по времени
-    и автоматически перед любым чтением, которому нужны свежие данные."""
+    и автоматически перед любым чтением, которому нужны свежие данные.
+
+    Потоки и блокировки (инварианты):
+    - Соединение SQLite одно (check_same_thread=False), все обращения к нему идут под `self.lock` (RLock) через `_op`;
+      вне методов класса к `self.c` никто не обращается.
+    - Буферы `_nodes` и `_dirs` меняются и сбрасываются только под тем же замком, поэтому flush() атомарен:
+      при ошибке записи строки возвращаются в буфер, а транзакция откатывается.
+    - Чтение, которому нужны свежие данные, само вызывает flush() (fresh=True). Чтение с fresh=False допустимо только
+      там, где устаревший буфер безвреден (например, обход читает детей папки до записи собственных строк).
+    - Запись узлов и папок идёт через UPSERT по PRIMARY KEY, поэтому повтор той же пачки безопасен.
+    - Долгое ожидание замка (больше 3 с) и медленные запросы (больше 5 с) пишутся в журнал вместе с держателем.
+    """
 
     BATCH_NODES = 5000
     BATCH_DIRS = 1000
     MAX_AGE = 15.0
 
-    def __init__(self, path):
+    def __init__(self, path: str):
         self.path = path
         self.c = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.c.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self._tl = threading.local()
-        self._cur = None                # (поток, начало запроса, время): кто сейчас держит блокировку базы
-        self._nodes = []
-        self._dirs = []
+        self._cur: Optional[tuple] = None                # (поток, начало запроса, время): кто сейчас держит блокировку базы
+        self._nodes: list = []
+        self._dirs: list = []
         self._last_flush = time.monotonic()
         with self.lock:
             self.c.execute("PRAGMA journal_mode=WAL")
@@ -84,7 +98,7 @@ class DB:
                 self.c.execute("ALTER TABLE nodes ADD COLUMN lname TEXT")
 
     # ---------- буфер ----------
-    def flush(self):
+    def flush(self) -> None:
         with self._op("flush"):
             if not self._nodes and not self._dirs:
                 self._last_flush = time.monotonic()
@@ -112,7 +126,7 @@ class DB:
 
     # ---------- общие операции ----------
     @contextlib.contextmanager
-    def _op(self, what):
+    def _op(self, what: str):
         """Блокировка базы с диагностикой: долгое ожидание (>3 с) или долгий запрос (>5 с) попадают в журнал
         вместе с тем, кто держал блокировку."""
         t0 = time.monotonic()
@@ -132,17 +146,17 @@ class DB:
                 if t2 - t1 > 5:
                     log.warning("база: медленный запрос %.1f с: %r (поток %s)", t2 - t1, what[:90], threading.current_thread().name)
 
-    def q(self, sql, args=(), fresh=True):
+    def q(self, sql: str, args: Any = (), fresh: bool = True) -> list[sqlite3.Row]:
         with self._op(sql):
             if fresh:
                 self.flush()
             return self.c.execute(sql, args).fetchall()
 
-    def x(self, sql, args=()):
+    def x(self, sql: str, args: Any = ()) -> None:
         with self._op(sql):
             self.c.execute(sql, args)
 
-    def many(self, sql, rows):
+    def many(self, sql: str, rows: list) -> None:
         if not rows:
             return
         with self._op(sql):
@@ -154,7 +168,7 @@ class DB:
                 self.c.execute("ROLLBACK")
                 raise
 
-    def _iter(self, sql, args=()):
+    def _iter(self, sql: str, args: Any = ()):
         """Ленивый обход большой таблицы отдельным соединением (WAL позволяет читать параллельно)."""
         self.flush()
         conn = sqlite3.connect(self.path)
@@ -166,7 +180,7 @@ class DB:
         finally:
             conn.close()
 
-    def qr(self, sql, args=(), fresh=True):
+    def qr(self, sql: str, args: Any = (), fresh: bool = True) -> list[sqlite3.Row]:
         """Чтение на отдельном соединении потока, без общей блокировки. Запросы, возвращающие много строк, при
         занятых Python-потоках медленны (на каждой строке уступается и заново берётся GIL), поэтому им не
         место под блокировкой, которую ждут все остальные."""
@@ -180,7 +194,7 @@ class DB:
             self._tl.c = c
         return c.execute(sql, args).fetchall()
 
-    def rows_in(self, table, cols, key, keys, chunk=400):
+    def rows_in(self, table: str, cols: str, key: str, keys: list, chunk: int = 400):
         """Строки таблицы по списку ключей пачками IN (...): {ключ: строка}. Заменяет тысячи одиночных запросов."""
         out = {}
         keys = list(keys)
@@ -191,7 +205,7 @@ class DB:
                 out[r[key]] = r
         return out
 
-    def _paged(self, cols, rest, key=None, args=(), page=5000):
+    def _paged(self, cols: str, rest: str, key: Optional[str] = None, args: tuple = (), page: int = 5000):
         """Обход большой выборки страницами по ключу (первая колонка cols): между страницами никакая
         транзакция чтения не висит (WAL сбрасывается), а база не блокируется на время чтения страницы."""
         last = None
@@ -206,7 +220,7 @@ class DB:
                 return
             last = rows[-1][0]
 
-    def checkpoint(self, truncate_over=256 << 20):
+    def checkpoint(self, truncate_over: int = 256 << 20) -> Optional[tuple]:
         """Сбрасывает журнал WAL в файл базы на отдельном соединении (запросы интерфейса не ждут).
         PASSIVE никого не блокирует; усечение файла (TRUNCATE) пробуем, только если журнал разросся, и не ждём."""
         import os
@@ -226,7 +240,7 @@ class DB:
         except Exception:
             return None
 
-    def start_background(self):
+    def start_background(self) -> None:
         """Фоновые службы базы: периодический сброс WAL и разовое заполнение имён для поиска."""
         if getattr(self, "_bg", False):
             return
@@ -241,11 +255,7 @@ class DB:
         if not self.meta_get("lname_ready"):
             threading.Thread(target=self.build_lname, daemon=True, name="lname-build").start()
 
-    def meta_get(self, k):
-        r = self.q("SELECT v FROM meta WHERE k=?", (k,), fresh=False)
-        return r[0]["v"] if r else None
-
-    def build_lname(self, batch=3000, pause=0.2):
+    def build_lname(self, batch: int = 3000, pause: float = 0.2) -> None:
         """Разово заполняет nodes.lname у старых строк. Идём по rowid (каждая строка читается один раз),
         блокировку базы держим только на одну небольшую пачку, между пачками отдаём её запросам интерфейса."""
         last = -1
@@ -263,18 +273,18 @@ class DB:
             time.sleep(pause)
 
     # ---------- узлы удалённого дерева ----------
-    def children(self, parent):
+    def children(self, parent: str) -> list[sqlite3.Row]:
         # без сброса буфера: во время обхода папка читается раньше, чем пишутся её дети
         return self.q("SELECT path,type,md5,size,modified FROM nodes WHERE parent=?", (parent,), fresh=False)
 
-    def put_nodes(self, rows):
+    def put_nodes(self, rows: list) -> None:
         if not rows:
             return
         with self.lock:
             self._nodes.extend(rows)
             self._maybe_flush()
 
-    def del_subtree(self, p):
+    def del_subtree(self, p: str) -> None:
         lo, hi = sub_range(p)
         with self.lock:
             self.flush()
@@ -285,28 +295,29 @@ class DB:
             self.c.execute("COMMIT")
 
     # ---------- журнал изменений ----------
-    def event_add(self, kind, path, info=""):
+    def event_add(self, kind: str, path: str, info: str = "") -> None:
         self.x("INSERT INTO events(ts,kind,path,info) VALUES(?,?,?,?)", (time.time(), kind, path, info))
 
-    def events_count(self, kind, since):
+    def events_count(self, kind: str, since: float):
         r = self.qr("SELECT COUNT(*) c FROM events WHERE kind=? AND ts>?", (kind, since), fresh=False)
         return r[0]["c"] if r else 0
 
-    def events_for(self, p, limit=300):
+    def events_for(self, p: str, limit: int = 300):
         lo, hi = sub_range(p) if p != "/" else ("/", "0")
         if p == "/":
             return self.q("SELECT ts,kind,path,info FROM events ORDER BY id DESC LIMIT ?", (limit,), fresh=False)
         return self.q("SELECT ts,kind,path,info FROM events WHERE path=? OR (path>=? AND path<?) "
                       "ORDER BY id DESC LIMIT ?", (p, lo, hi, limit), fresh=False)
 
-    def events_prune(self, keep=200000):
+    def events_prune(self, keep: int = 200000) -> None:
         self.x("DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id),0) FROM events) - ?", (keep,))
 
     # ---------- поиск по индексу ----------
-    def search(self, text, limit=1000):
+    def search(self, text: str, limit: int = 1000):
         """Поиск по имени (без учёта регистра, в том числе кириллицы) среди известных облачных узлов."""
         t = text.lower()
-        out, truncated = [], False
+        out: list = []
+        truncated = False
         if self.meta_get("lname_ready"):
             rows = self.qr("SELECT path,type,md5,size,modified FROM nodes WHERE instr(lname,?)>0 LIMIT ?",
                            (t, limit + 1))
@@ -325,20 +336,20 @@ class DB:
             "SELECT n.path FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
             "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")]
 
-    def unscanned_count(self):
+    def unscanned_count(self) -> int:
         return self.q("SELECT COUNT(*) c FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
                       "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")[0]["c"]
 
-    def has_unscanned(self):
+    def has_unscanned(self) -> bool:
         return bool(self.q("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
                            "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0 LIMIT 1"))
 
-    def files_in_subtree(self, p):
+    def files_in_subtree(self, p: str):
         lo, hi = sub_range(p)
         return self.q("SELECT path,md5,size,modified FROM nodes WHERE type='file' AND (path=? OR (path>=? AND path<?))",
                       (p, lo, hi), fresh=False)
 
-    def file_row(self, p):
+    def file_row(self, p: str):
         r = self.q("SELECT path,type,md5,size,modified FROM nodes WHERE path=?", (p,), fresh=False)
         return r[0] if r else None
 
@@ -351,7 +362,7 @@ class DB:
         return self._paged("path,md5,size,modified", "nodes WHERE type='file'", "path")
 
     # ---------- публичные ссылки ----------
-    def links_set(self, parent, found):
+    def links_set(self, parent: str, found: dict) -> None:
         """found: {путь: ссылка} для детей папки parent; пишем только если что-то изменилось."""
         have = {r["path"]: r["url"] for r in self.q("SELECT path,url FROM links WHERE parent=?", (parent,), fresh=False)}
         if have == found:
@@ -363,31 +374,31 @@ class DB:
                                [(p, parent, u) for p, u in found.items()])
             self.c.execute("COMMIT")
 
-    def link_set(self, p, parent, url):
+    def link_set(self, p: str, parent: str, url: str) -> None:
         self.x("INSERT OR REPLACE INTO links(path,parent,url) VALUES(?,?,?)", (p, parent, url))
 
-    def link_get(self, p):
+    def link_get(self, p: str):
         r = self.q("SELECT url FROM links WHERE path=?", (p,), fresh=False)
         return r[0]["url"] if r else None
 
-    def link_del(self, p):
+    def link_del(self, p: str) -> None:
         self.x("DELETE FROM links WHERE path=?", (p,))
 
     # ---------- очередь скачивания ----------
-    def dlq_add(self, rows):
+    def dlq_add(self, rows: list) -> None:
         self.many("INSERT OR REPLACE INTO dlq(path,md5,size,modified) VALUES(?,?,?,?)", rows)
 
-    def dlq_has(self, p):
+    def dlq_has(self, p: str) -> bool:
         return bool(self.q("SELECT 1 FROM dlq WHERE path=? LIMIT 1", (p,), fresh=False))
 
-    def dlq_next(self, pos, n):
+    def dlq_next(self, pos: int, n: int):
         return self.q("SELECT rowid rid,path,md5,size,modified FROM dlq WHERE rowid>? ORDER BY rowid LIMIT ?",
                       (pos, n), fresh=False)
 
-    def dlq_del(self, p):
+    def dlq_del(self, p: str) -> None:
         self.x("DELETE FROM dlq WHERE path=?", (p,))
 
-    def dlq_del_subtree(self, p):
+    def dlq_del_subtree(self, p: str) -> None:
         lo, hi = sub_range(p)
         self.x("DELETE FROM dlq WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
 
@@ -396,61 +407,61 @@ class DB:
         return r["c"], r["s"]
 
     # ---------- файлы, которые не скачиваются ----------
-    def fail_get(self, p):
+    def fail_get(self, p: str):
         r = self.q("SELECT path,n,last,nxt,err FROM fails WHERE path=?", (p,), fresh=False)
         return r[0] if r else None
 
-    def fail_put(self, p, n, last, nxt, err):
+    def fail_put(self, p: str, n: int, last: float, nxt: float, err: str) -> None:
         self.x("INSERT OR REPLACE INTO fails(path,n,last,nxt,err) VALUES(?,?,?,?,?)", (p, n, last, nxt, err))
 
-    def fail_del(self, p):
+    def fail_del(self, p: str) -> None:
         self.x("DELETE FROM fails WHERE path=?", (p,))
 
-    def fail_del_subtree(self, p):
+    def fail_del_subtree(self, p: str) -> None:
         lo, hi = sub_range(p)
         self.x("DELETE FROM fails WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
 
-    def fail_count(self, p, limit):
+    def fail_count(self, p: str, limit: int):
         """Файлов с исчерпанными попытками в поддереве p."""
         lo, hi = sub_range(p)
         return self.q("SELECT COUNT(*) c FROM fails WHERE n>=? AND (path=? OR (path>=? AND path<?))",
                       (limit, p, lo, hi), fresh=False)[0]["c"]
 
-    def fail_paths(self, p):
+    def fail_paths(self, p: str):
         lo, hi = sub_range(p)
         return [r["path"] for r in self.q("SELECT path FROM fails WHERE path=? OR (path>=? AND path<?)",
                                           (p, lo, hi), fresh=False)]
 
     # ---------- локальные копии ----------
-    def local_get(self, p):
+    def local_get(self, p: str):
         r = self.q("SELECT path,md5,size,mtime FROM local WHERE path=?", (p,), fresh=False)
         return r[0] if r else None
 
-    def local_put(self, p, md5, size, mtime=None):
+    def local_put(self, p: str, md5: str, size: Optional[int], mtime: Optional[float] = None) -> None:
         self.x("INSERT OR REPLACE INTO local(path,md5,size,synced_at,mtime) VALUES(?,?,?,?,?)",
                (p, md5, size, time.time(), mtime))
 
-    def local_set_mtime(self, p, mtime):
+    def local_set_mtime(self, p: str, mtime: Optional[float]) -> None:
         self.x("UPDATE local SET mtime=? WHERE path=?", (mtime, p))
 
-    def noup_put(self, p, size, mtime):
+    def noup_put(self, p: str, size: Optional[int], mtime: Optional[float]) -> None:
         self.x("INSERT OR REPLACE INTO noup(path,size,mtime) VALUES(?,?,?)", (p, size, mtime))
 
     def noup_all(self):
         return {r["path"]: (r["size"], r["mtime"]) for r in self.q("SELECT path,size,mtime FROM noup", fresh=False)}
 
-    def noup_del(self, p):
+    def noup_del(self, p: str) -> None:
         self.x("DELETE FROM noup WHERE path=?", (p,))
 
-    def node_put_now(self, row):
+    def node_put_now(self, row: tuple) -> None:
         self.put_nodes([row])
         self.flush()
 
-    def arch_put(self, apath, path, md5, size, mtime):
+    def arch_put(self, apath: str, path: str, md5: str, size: Optional[int], mtime: Optional[float]) -> None:
         self.x("INSERT OR REPLACE INTO arch(apath,path,md5,size,mtime,t) VALUES(?,?,?,?,?,?)",
                (apath, path, md5, size, mtime, time.time()))
 
-    def arch_find(self, md5, size):
+    def arch_find(self, md5: str, size: Optional[int]):
         """Архивные копии с таким md5 и размером, новые первыми."""
         return self.q("SELECT apath,path,md5,size,mtime FROM arch WHERE md5=? AND size=? ORDER BY t DESC",
                       (md5, size), fresh=False)
@@ -458,25 +469,25 @@ class DB:
     def arch_all(self):
         return {r["apath"]: (r["size"], r["mtime"] or 0) for r in self.q("SELECT apath,size,mtime FROM arch", fresh=False)}
 
-    def arch_get(self, apath):
+    def arch_get(self, apath: str):
         rows = self.q("SELECT path FROM arch WHERE apath=?", (apath,), fresh=False)
         return rows[0]["path"] if rows else None
 
-    def arch_del_prefix(self, prefix):
+    def arch_del_prefix(self, prefix: str):
         lo, hi = sub_range(prefix)
         self.x("DELETE FROM arch WHERE apath>=? AND apath<?", (lo, hi))
 
     # ---- индекс содержимого архива (путь относительно archive_root; "" - корень) ----
-    def aidx_scanned(self, rel):
+    def aidx_scanned(self, rel: str):
         return bool(self.qr("SELECT 1 FROM aidx_dirs WHERE path=?", (rel,), fresh=False))
 
-    def aidx_children(self, rel):
+    def aidx_children(self, rel: str):
         return self.qr("SELECT path,type,size,mtime FROM aidx WHERE parent=?", (rel,), fresh=False)
 
     def aidx_scanned_dirs(self):
         return [r["path"] for r in self.qr("SELECT path FROM aidx_dirs ORDER BY path", fresh=False)]
 
-    def aidx_set_dir(self, rel, entries):
+    def aidx_set_dir(self, rel: str, entries: list) -> None:
         """Полное содержимое папки rel (entries: (path,type,size,mtime)); исчезнувшее удаляется вместе с поддеревом."""
         names = {e[0] for e in entries}
         with self._op("aidx_set_dir"):
@@ -493,12 +504,12 @@ class DB:
                 self.c.execute("ROLLBACK")
                 raise
 
-    def _aidx_drop(self, p):
+    def _aidx_drop(self, p: str):
         lo, hi = p + "/", p + "0"                      # "0" идёт сразу после "/"
         self.c.execute("DELETE FROM aidx WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
         self.c.execute("DELETE FROM aidx_dirs WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
 
-    def aidx_forget(self, rel):
+    def aidx_forget(self, rel: str) -> None:
         with self._op("aidx_forget"):
             self.c.execute("BEGIN")
             try:
@@ -508,25 +519,25 @@ class DB:
                 self.c.execute("ROLLBACK")
                 raise
 
-    def arch_del(self, apath):
+    def arch_del(self, apath: str) -> None:
         self.x("DELETE FROM arch WHERE apath=?", (apath,))
 
-    def local_del(self, p):
+    def local_del(self, p: str) -> None:
         self.x("DELETE FROM local WHERE path=?", (p,))
 
-    def local_in_subtree(self, p):
+    def local_in_subtree(self, p: str):
         lo, hi = sub_range(p)
         return self.q("SELECT path,md5,size,mtime FROM local WHERE path=? OR (path>=? AND path<?)",
                       (p, lo, hi), fresh=False)
 
-    def local_in_dir(self, p):
+    def local_in_dir(self, p: str):
         """Только файлы, лежащие прямо в папке p (без вложенных): для корня это не весь список local."""
         lo, hi = sub_range(p)
         n = len(lo)
         return self.q("SELECT path,md5,size,mtime FROM local WHERE path>=? AND path<? AND instr(substr(path,?),'/')=0",
                       (lo, hi, n + 1), fresh=False)
 
-    def local_subdirs(self, p):
+    def local_subdirs(self, p: str):
         """Подпапки первого уровня под p, в которых есть записи local (считает SQLite, строки в Python не идут)."""
         lo, hi = sub_range(p)
         n = len(lo)
@@ -537,13 +548,13 @@ class DB:
     def iter_local(self):
         return self._paged("path,md5,size,mtime", "local WHERE 1=1", "path")
 
-    def subtree_stats(self, p):
+    def subtree_stats(self, p: str):
         lo, hi = sub_range(p)
         r = self.q("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM nodes "
                    "WHERE type='file' AND path>=? AND path<?", (lo, hi), fresh=False)[0]
         return r["c"], r["s"]
 
-    def local_stats(self, p):
+    def local_stats(self, p: str):
         lo, hi = sub_range(p)
         r = self.q("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM local "
                    "WHERE path>=? AND path<?", (lo, hi), fresh=False)[0]
@@ -553,14 +564,14 @@ class DB:
     def pins(self):
         return [r["path"] for r in self.q("SELECT path FROM pins", fresh=False)]
 
-    def pin_add(self, p):
+    def pin_add(self, p: str) -> None:
         self.x("INSERT OR IGNORE INTO pins(path) VALUES(?)", (p,))
 
-    def pin_del(self, p):
+    def pin_del(self, p: str) -> None:
         self.x("DELETE FROM pins WHERE path=?", (p,))
 
     # ---------- состояние обхода папок ----------
-    def mark_scanned(self, p, hot_until=0.0):
+    def mark_scanned(self, p: str, hot_until: float = 0.0) -> None:
         with self.lock:
             self._dirs.append((p, time.time(), hot_until))
             self._maybe_flush()
@@ -568,13 +579,13 @@ class DB:
     def scanned_set(self):
         return {r["path"] for r in self.q("SELECT path FROM dirs WHERE scanned>0")}
 
-    def hot_dirs(self, now):
+    def hot_dirs(self, now: float):
         return [r["path"] for r in self.q("SELECT path FROM dirs WHERE hot_until>?", (now,))]
 
     # ---------- служебное ----------
-    def meta_get(self, k, default=None):
+    def meta_get(self, k: str, default: Any = None):
         r = self.q("SELECT v FROM meta WHERE k=?", (k,), fresh=False)
         return r[0]["v"] if r else default
 
-    def meta_set(self, k, v):
+    def meta_set(self, k: str, v: str) -> None:
         self.x("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (k, str(v)))

@@ -1,5 +1,6 @@
 import argparse
 import logging
+import threading
 import os
 import sys
 import time
@@ -19,10 +20,20 @@ def human(n):
         n /= 1024
 
 
+def _log_thread_exception(args):
+    """Необработанное исключение в фоновом потоке: в журнал с именем потока (иначе поток молча завершился бы)."""
+    if args.exc_type is SystemExit:
+        return
+    name = args.thread.name if args.thread else "?"
+    logging.getLogger("ydsync").error("необработанное исключение в потоке %s", name,
+                                      exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+
 def build(args, need_api=True, dry=False):
     cfg = cfgmod.load(args.config)
     logging.basicConfig(level=getattr(logging, str(cfg["log_level"]).upper(), logging.INFO),
                         format="%(asctime)s %(levelname)s %(message)s")
+    threading.excepthook = _log_thread_exception
     os.makedirs(cfg["state_dir"], exist_ok=True)
     db = DB(os.path.join(cfg["state_dir"], "ydsync.db"))
     sel = Selection(os.path.join(cfg["state_dir"], "selection.txt"))

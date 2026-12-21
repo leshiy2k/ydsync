@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import hashlib
 import os
+from typing import Optional
 
 
-def norm(p):
+def norm(p: str) -> str:
     p = p.strip().replace("\\", "/")
     if p.startswith("disk:"):
         p = p[5:]
@@ -10,7 +13,7 @@ def norm(p):
     return "/" + "/".join(parts)
 
 
-def covers(rule, p):
+def covers(rule: str, p: str) -> bool:
     return rule == "/" or p == rule or p.startswith(rule + "/")
 
 
@@ -18,10 +21,10 @@ class Selection:
     """selection.txt: строки '+ /путь' (синхронизировать) и '- /путь' (исключить).
     Побеждает самое длинное совпадающее правило. Без совпадений путь не выбран."""
 
-    def __init__(self, path):
+    def __init__(self, path: str):
         self.path = path
-        self.rules = []
-        self._sig = None
+        self.rules: list = []             # (путь, True для «+» / False для «-»)
+        self._sig: Optional[str] = None
         self.reload()
 
     def _read_lines(self):
@@ -31,7 +34,7 @@ class Selection:
         except FileNotFoundError:
             return []
 
-    def reload(self):
+    def reload(self) -> None:
         rules = []
         for line in self._read_lines():
             s = line.strip()
@@ -55,7 +58,7 @@ class Selection:
                     anc.add(d)
         self._map, self._anc, self._exact = m, anc, exact
 
-    def _best(self, p):
+    def _best(self, p: str):
         """(правило, включено) для самого длинного совпадающего правила или None."""
         m = self._map
         d = p
@@ -66,26 +69,26 @@ class Selection:
                 return None
             d = d.rsplit("/", 1)[0] or "/"
 
-    def signature(self):
+    def signature(self) -> str:
         h = hashlib.sha1()
         for rp, inc in self.rules:
             h.update((("+" if inc else "-") + rp + "\n").encode())
         return h.hexdigest()
 
-    def reload_if_changed(self):
+    def reload_if_changed(self) -> bool:
         before = self._sig
         self.reload()
         return self._sig != before
 
-    def selected(self, p):
+    def selected(self, p: str) -> bool:
         return bool(self._best(p))
 
-    def excluded(self, p):
+    def excluded(self, p: str) -> bool:
         """Путь явно исключён правилом «-» (самое длинное совпадение)."""
         r = self._best(p)
         return r is not None and not r
 
-    def add_includes(self, paths):
+    def add_includes(self, paths: list) -> None:
         """Дописывает записи «+» в конец файла и обновляет индекс на месте: без перечитывания и перезаписи файла
         (при десятках тысяч правил полная перезапись на каждую папку занимала целое ядро процессора)."""
         add, seen = [], set()
@@ -115,7 +118,7 @@ class Selection:
                     break
                 self._anc.add(d)
 
-    def collapse(self, d):
+    def collapse(self, d: str) -> int:
         """Записи «+» внутри папки d заменяются одной записью «+ d» (охват тот же, файл короче)."""
         d = norm(d)
         keep, n = [], 0
@@ -131,31 +134,31 @@ class Selection:
         self.reload()
         return n
 
-    def includes(self):
+    def includes(self) -> list:
         return [rp for rp, inc in self.rules if inc]
 
-    def has_include_below(self, p):
+    def has_include_below(self, p: str) -> bool:
         return p in self._anc
 
-    def _write(self, lines):
+    def _write(self, lines: list):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + ("\n" if lines else ""))
         os.replace(tmp, self.path)
 
-    def set_rule(self, path, include):
+    def set_rule(self, path: str, include: bool) -> None:
         path = norm(path)
         lines = [l for l in self._read_lines() if not self._line_is(l, path)]
         lines.append(("+ " if include else "- ") + path)
         self._write(lines)
         self.reload()
 
-    def forget(self, path):
+    def forget(self, path: str) -> None:
         path = norm(path)
         self._write([l for l in self._read_lines() if not self._line_is(l, path)])
         self.reload()
 
-    def forget_subtree(self, path):
+    def forget_subtree(self, path: str) -> int:
         """Убирает правила для пути и всего, что внутри, одной перезаписью файла."""
         path = norm(path)
         lines = self._read_lines()
@@ -171,6 +174,6 @@ class Selection:
         return len(lines) - len(keep)
 
     @staticmethod
-    def _line_is(line, path):
+    def _line_is(line: str, path: str):
         s = line.strip()
         return bool(s) and s[0] in "+-" and norm(s[1:]) == path

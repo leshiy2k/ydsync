@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import logging
@@ -10,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Optional
 
 from .auth import TokenStore
 
@@ -115,7 +118,7 @@ class Api:
         k = kind + " " + key
         self.byerr[k] = self.byerr.get(k, 0) + 1
 
-    def _get_json(self, url, tries=8, timeout=30):
+    def _get_json(self, url: str, tries: int = 8, timeout: float = 30) -> dict:
         last = "нет ответа"
         for attempt in range(tries):
             self.limiter.acquire()
@@ -217,7 +220,7 @@ class Api:
         d.update({k: v for k, v in kw.items() if v is not None})
         return urllib.parse.urlencode(d)
 
-    def meta(self, path):
+    def meta(self, path: str) -> Optional[dict]:
         """Метаданные файла/папки или None, если нет."""
         try:
             return self._get_json(self.base + "/resources?" + self._q(path, fields="name,type,md5,size,modified"))
@@ -247,13 +250,13 @@ class Api:
             raise ApiError("%s: назначение уже существует или родитель не найден (%s)" % (dst, (js or {}).get("description", "")))
         self._op_wait(js)
 
-    def move(self, src, dst):
+    def move(self, src: str, dst: str) -> None:
         self._transfer("move", src, dst)
 
-    def copy(self, src, dst):
+    def copy(self, src: str, dst: str) -> None:
         self._transfer("copy", src, dst)
 
-    def trash_restore(self, tpath):
+    def trash_restore(self, tpath: str):
         """Восстановить из корзины Диска на прежнее место (tpath вида trash:/имя_метка)."""
         q = urllib.parse.urlencode({"path": tpath, "overwrite": "false"})
         code, js = self._call("PUT", self.base + "/trash/resources/restore?" + q, tolerate=(409,))
@@ -261,13 +264,13 @@ class Api:
             raise ApiError("на прежнем месте уже есть объект с таким именем или нет родительской папки")
         self._op_wait(js)
 
-    def trash_purge(self, tpath):
+    def trash_purge(self, tpath: str):
         """Удалить из корзины навсегда один объект."""
         q = urllib.parse.urlencode({"path": tpath})
         code, js = self._call("DELETE", self.base + "/trash/resources?" + q, tolerate=(404,))
         self._op_wait(js)
 
-    def public_link(self, path):
+    def public_link(self, path: str):
         """Открывает доступ по ссылке (publish) и возвращает публичную ссылку."""
         self._call("PUT", self.base + "/resources/publish?" + self._q(path))
         d = self._get_json(self.base + "/resources?" + self._q(path, fields="public_url"))
@@ -276,11 +279,11 @@ class Api:
             raise ApiError("Яндекс не вернул публичную ссылку для " + path)
         return url
 
-    def unpublish(self, path):
+    def unpublish(self, path: str):
         """Закрывает доступ по ссылке (unpublish): публичная ссылка перестаёт работать."""
         self._call("PUT", self.base + "/resources/unpublish?" + self._q(path))
 
-    def last_uploaded(self, limit=20):
+    def last_uploaded(self, limit: int = 20):
         """Последние загруженные файлы Диска (новые и изменённые; без удалений и переименований)."""
         # Без параметра fields: с ним Яндекс отвечает таймаутом или HTTP 500 (проверено curl-ом вручную),
         # а запрос без fields работает. limit=20 это значение по умолчанию, поэтому его не передаём.
@@ -336,7 +339,7 @@ class Api:
         e = d.get("_embedded") or {}
         return e.get("items", []), int(e.get("total") or 0)
 
-    def mkdir(self, path):
+    def mkdir(self, path: str):
         code, _ = self._call("PUT", self.base + "/resources?" + self._q(path), tolerate=(409,))
         return code
 
@@ -350,7 +353,7 @@ class Api:
             self.mkdir(cur)
             made.add(cur)
 
-    def upload_href(self, path, overwrite):
+    def upload_href(self, path: str, overwrite: bool):
         code, js = self._call("GET", self.base + "/resources/upload?" + self._q(path, overwrite="true" if overwrite else "false"),
                               tolerate=(409,))
         if code == 409:
@@ -415,7 +418,7 @@ class Api:
                             break
                 raise ResumeRefused(e.code, body, hdrs, hint)
 
-    def trash(self, path):
+    def trash(self, path: str):
         """Удаляет в корзину Диска (не навсегда). 404 считается успехом."""
         code, js = self._call("DELETE", self.base + "/resources?" + self._q(path, permanently="false"), tolerate=(404,))
         return code
@@ -423,7 +426,7 @@ class Api:
     def revision(self):
         return self._get_json(self.base + "?fields=revision")["revision"]
 
-    def list_dir(self, path):
+    def list_dir(self, path: str) -> Optional[list]:
         """Все элементы папки (список словарей) или None, если папки нет."""
         out = []
         offset = 0
@@ -449,7 +452,7 @@ class Api:
                     raise ApiError("список папки %s неполный (получено %d из %d), повторю позже" % (path, len(out), total))
                 return out
 
-    def download_href(self, path):
+    def download_href(self, path: str) -> Optional[str]:
         q = urllib.parse.urlencode({"path": "disk:" + path})
         try:
             return self._get_json(self.base + "/resources/download?" + q)["href"]
