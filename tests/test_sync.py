@@ -238,6 +238,43 @@ class TestSync(Base):
         self.assertEqual(self.eng.api.stats["5xx"], 2)
         self.assertEqual(self.eng.api.byerr.get("5xx resources"), 2)
 
+    def test_rules_for_deleted_cloud_folder_are_dropped(self):
+        self.fake.put("/a/sub/f.txt", b"1")
+        self.fake.put("/a/other/g.txt", b"2")
+        self.fake.put("/keep/k.txt", b"3")
+        self.rules("+ /a/sub\n+ /a/sub/f.txt\n+ /a/other\n- /a/other/x\n+ /keep\n")
+        self.db.pin_add("/a/sub/f.txt")
+        self.eng.cycle(full=True)
+        self.assertIn("/a/sub/f.txt", self.tree())
+        self.assertTrue(self.sel.has_include_below("/a"))
+        self.fake.delete("/a/sub")                     # удалили папку в облаке (на сайте)
+        self.eng.cycle(full=True)
+        txt = open(self.sel_path, encoding="utf-8").read()
+        self.assertNotIn("/a/sub", txt)
+        self.assertIn("+ /a/other", txt)               # остальные правила остались
+        self.assertIn("+ /keep", txt)
+        self.assertNotIn("/a/sub/f.txt", self.db.pins())
+        # родитель остался частично выбранным только из-за живой подпапки /a/other
+        self.fake.delete("/a/other")
+        self.eng.rules_checked = 0
+        self.eng.cycle(full=False)
+        self.assertFalse(self.sel.has_include_below("/a"))
+        self.assertTrue(self.sel.has_include_below("/"))   # /keep жив
+
+    def test_rules_not_dropped_on_api_error(self):
+        from ydsync.api import ApiError
+        self.fake.put("/a/f.txt", b"1")
+        self.rules("+ /a\n")
+        self.eng.cycle(full=True)
+
+        def boom(path):
+            raise ApiError("сбой Яндекса")                # не «папки нет», правила трогать нельзя
+        self.eng.api.meta = boom
+        self.eng.rules_dirty = True
+        self.eng.rules_checked = 0
+        self.assertEqual(self.eng.prune_dead_rules(), 0)
+        self.assertIn("+ /a", open(self.sel_path, encoding="utf-8").read())
+
     def test_dry_run_changes_nothing(self):
         self.fake.put("/a/f1.txt", b"one")
         self.rules("+ /a\n")

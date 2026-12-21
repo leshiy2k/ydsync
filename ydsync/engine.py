@@ -75,6 +75,10 @@ class Engine:
                     log.warning("не удалось создать %s: %s", d, e)
         self.scanned = db.scanned_set()
         self.walk_done = None
+        self.rule_paths = set()         # пути из правил и закреплений текущего цикла
+        self.alive = set()              # из них те, что в этом цикле нашлись в облаке (повторный запрос не нужен)
+        self.rules_dirty = True         # в облаке что-то пропало: пора проверить правила выбора и закрепления
+        self.rules_checked = 0.0
         self.need_login = False
         self.lu_seen = set()
         self.lu_fail = 0
@@ -166,6 +170,51 @@ class Engine:
         self.index_tries = 0
         self.index_state = "done"
         log.info("весь диск прочитан: индекс готов для поиска")
+
+    def prune_dead_rules(self, limit=3000):
+        """Правила выбора (selection.txt) и закрепления для путей, которых в облаке больше нет (удалены на сайте, в другом
+        клиенте и т. п.), убираются: иначе родительская папка вечно помечена как частично синхронизируемая.
+        Решает только ответ «нет такого пути» (404); любая другая ошибка или подозрительно массовое исчезновение правил
+        ничего не меняет."""
+        paths = sorted({rp for rp, inc in self.sel.rules if rp != "/"} | {x for x in self.pins if x != "/"},
+                       key=lambda x: (x.count("/"), x))
+        dead = []
+        checked = 0
+        for p in paths:
+            if any(p.startswith(d + "/") for d in dead):
+                dead.append(p)                          # внутри уже пропавшей папки: отдельный запрос не нужен
+                continue
+            if self.interrupt.is_set():
+                return 0
+            if checked >= limit:
+                self.rules_checked = time.time()
+                return 0
+            if p in self.alive:
+                continue
+            checked += 1
+            try:
+                if self.api.meta(p) is None:
+                    dead.append(p)
+            except ApiError as e:
+                log.warning("проверка правил выбора прервана: %s", e)
+                return 0
+        self.rules_dirty = False
+        self.rules_checked = time.time()
+        if not dead:
+            return 0
+        if len(dead) > max(10, len(paths) // 2):
+            log.warning("проверка правил выбора: в облаке не найдено %d из %d путей; похоже на сбой, правила не трогаю",
+                        len(dead), len(paths))
+            return 0                                    # следующая проверка по расписанию (раз в 6 ч)
+        for d in dead:
+            self.sel.forget_subtree(d)
+            for x in [x for x in self.db.pins() if x == d or x.startswith(d + "/")]:
+                self.db.pin_del(x)
+        self.reload_pins()
+        for d in dead:
+            log.info("правило выбора убрано: %s больше нет в облаке", d)
+            self.ev("правило убрано (нет в облаке)", d)
+        return len(dead)
 
     def compact_selection(self):
         """Записи selection.txt по отдельным файлам сворачиваются в папку, если в облаке все файлы этой папки
@@ -555,6 +604,8 @@ class Engine:
         """Объекты удалены в облаке: убираем с устройства по политике on_remote_delete.
         При политике delete и числе файлов больше max_delete файлы остаются на устройстве до решения в веб-интерфейсе."""
         rows = []
+        if paths:
+            self.rules_dirty = True
         for p in paths:
             self.ev("удалён в облаке", p)
             rows += self.db.local_in_subtree(p)
@@ -611,6 +662,8 @@ class Engine:
             if path != "/":
                 self.remote_removed(path)
             return []
+        if path in self.rule_paths:
+            self.alive.add(path)
         if items and items[0].get("_self"):
             return self.scan_file(path, items[0])
         existing = {r["path"]: r for r in self.db.children(path)}
@@ -625,6 +678,8 @@ class Engine:
                 continue
             p = posixpath.join(path, name)
             seen.add(p)
+            if p in self.rule_paths:
+                self.alive.add(p)
             t = it["type"]
             old = existing.get(p)
             row = (p, path, t, it.get("md5"), it.get("size"), it.get("modified"))
@@ -1336,6 +1391,8 @@ class Engine:
         self.pending_files = self.pending_bytes = 0
         self.dirs_done = 0
         self.reload_pins()
+        self.rule_paths = {rp for rp, inc in self.sel.rules} | set(self.pins)
+        self.alive = set()
         if self.prio and not self.dry:
             self.run_priority()
         self.phase = "обход облака"
@@ -1397,6 +1454,13 @@ class Engine:
             except Exception:
                 log.exception("сворачивание выбора")
         self.walk_done = None
+        if (not self.dry and not self.fatal and not self.errors and not self.interrupt.is_set()
+                and (full or (self.rules_dirty and time.time() - self.rules_checked >= 600)
+                     or time.time() - self.rules_checked >= 6 * 3600)):
+            try:
+                self.prune_dead_rules()
+            except Exception:
+                log.exception("проверка правил выбора")
         self.phase = "загрузка"
         self.reconcile()
         if self.index_state in ("pending", "running") and not self.interrupt.is_set() and not self.fatal:
