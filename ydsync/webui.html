@@ -1152,7 +1152,7 @@ let emptyTimer = null;
 async function loadEmpty() {
   const j = await api("/api/empty"), box = $("emptylist");
   clearTimeout(emptyTimer);
-  if (j.state === "running") { $("emptymsg").textContent = "Идёт поиск…"; emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500); return; }
+  if (j.state === "running") { const g = j.progress || {}; $("emptymsg").textContent = "Идёт поиск: " + (g.phase || "") + (g.n ? ", обработано " + g.n.toLocaleString("ru-RU") : "") + (g.sec != null ? " (" + g.sec + " с)" : ""); emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500); return; }
   $("emptymsg").textContent = j.state === "done" ? "Найдено папок: " + j.items.length : (j.state === "error" ? "Ошибка: " + j.error : "");
   box.innerHTML = "";
   for (const it of j.items) {

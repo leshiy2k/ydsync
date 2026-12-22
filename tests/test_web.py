@@ -246,6 +246,20 @@ class TestWeb(Base):
         self.assertEqual(self.get("/api/status")["blocked_delete"], 0)
 
 
+class TestEmptyProgress(TestWeb):
+    def test_empty_scan_reports_progress(self):
+        self.app.empty_scan()
+        for _ in range(100):
+            v = self.app.empty_view()
+            if v["state"] != "running":
+                break
+            time.sleep(0.1)
+        v = self.app.empty_view()
+        self.assertEqual(v["state"], "done")
+        r = self.app.empty_state
+        self.assertIn("items", r)
+
+
 class TestOpen(TestWeb):
     def wait_job(self, jid, states=("done", "error", "cancelled")):
         deadline = time.time() + 15

@@ -24,11 +24,15 @@ def local_dir_empty(lp):
     return not os.path.isdir(lp) or not _has_file_local(lp)
 
 
-def find(eng):
+def find(eng, progress=None):
+    """progress: словарь, в который пишется ход поиска (phase, n), чтобы интерфейс показывал, что поиск идёт."""
+    pg = progress if progress is not None else {}
     db = eng.db
     counts = set()                                # папки, под которыми есть файл
     file_paths = set()
+    pg.update(phase="индекс файлов", n=0)
     for r in db.iter_files():
+        pg["n"] += 1
         file_paths.add(r["path"])
         d = posixpath.dirname(r["path"])
         while d and d != "/" and d not in counts:
@@ -47,12 +51,16 @@ def find(eng):
                 tainted.add(a)
                 a = posixpath.dirname(a)
     found = {}
+    pg.update(phase="пустые папки облака", n=0)
     for d in empty_idx - tainted:
+        pg["n"] += 1
         lp = eng.local_path(d)
         if local_dir_empty(lp):
             found[d] = {"path": d, "cloud": True, "local": os.path.isdir(lp)}
     # папки только на NAS (в облаке неизвестны) без файлов
+    pg.update(phase="папки на устройстве", n=0)
     for d, subs, files in os.walk(eng.root):
+        pg["n"] += 1
         subs[:] = [s for s in subs if not skip_name(s)]
         rel = os.path.relpath(d, eng.root)
         if rel == ".":

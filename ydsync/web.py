@@ -292,17 +292,22 @@ class App:
 
     # ---------- пустые папки ----------
     def empty_view(self):
-        return self.empty_state
+        st = self.empty_state
+        pg = st.get("progress")
+        if st.get("state") == "running" and pg:
+            pg["sec"] = int(time.time() - pg.get("t0", time.time()))
+        return st
 
     def empty_scan(self):
         if self.empty_state.get("state") == "running":
             return
-        self.empty_state = {"state": "running", "items": []}
+        pg = {"phase": "старт", "n": 0, "t0": time.time()}
+        self.empty_state = {"state": "running", "items": [], "progress": pg}
 
         def job():
             from . import empty
             try:
-                self.empty_state = {"state": "done", "items": empty.find(self.eng), "at": time.time()}
+                self.empty_state = {"state": "done", "items": empty.find(self.eng, pg), "at": time.time()}
             except Exception as e:
                 log.warning("поиск пустых папок: %s", e)
                 self.empty_state = {"state": "error", "items": [], "error": str(e)}
