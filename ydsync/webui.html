@@ -1013,6 +1013,10 @@ async function trImpPoll() {
       "), уже есть у нас: " + s.have_files + ", нет: " + s.todo_files + " (" + gb(s.todo_bytes) + ")" +
       (s.mode === "download" ? ", сохранено: " + s.done_files + " (" + gb(s.done_bytes) + ")" : "") +
       (s.errors ? ", ошибок: " + s.errors + (s.last_error ? " (" + s.last_error + ")" : "") : "");
+    if (run) {
+      const now = (s.now && s.now.length) ? "Сейчас сохраняется: " + s.now.join("; ") : (s.cur ? "Сейчас проверяется: " + s.cur : "");
+      if (now) $("trimp").append(h("div", {class: "meta", style: "word-break:break-all", text: now}));
+    }
   }
   if (run && !trImpTimer) trImpTimer = setInterval(trImpPoll, 3000);
   if (!run && trImpTimer) { clearInterval(trImpTimer); trImpTimer = null; }

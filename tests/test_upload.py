@@ -1266,6 +1266,24 @@ class TestHeldRemoteDelete(Up):
         self.assertEqual(self.eng.held_remote(), set())
 
 
+class TestTrashNow(Up):
+    def test_current_files_reported_while_saving(self):
+        from ydsync import trashsync
+        seen = []
+        orig = trashsync._fetch_one
+
+        def spy(eng, e, st, stop):
+            seen.append(list(st["now"]))
+            return orig(eng, e, st, stop)
+        trashsync._fetch_one = spy
+        try:
+            TestTrashImport._setup_trash(self)
+            trashsync.run(self.eng, "download", threading.Event())
+        finally:
+            trashsync._fetch_one = orig
+        self.assertTrue(seen and all(len(x) >= 1 for x in seen), seen)
+
+
 class TestArchiveClean(Up):
     def test_old_date_dirs_removed_new_kept(self):
         root = self.cfg["archive_root"]
@@ -1761,6 +1779,7 @@ class TestTrashImport(Up):
         trashsync.run(self.eng, "download", stop)
         st = self.eng.trash_imp
         self.assertEqual((st["state"], st["done_files"], st["errors"]), ("готово", 3, 0))
+        self.assertEqual((st["now"], st["cur"]), ([], ""))              # после прохода «сейчас» пусто
         day = os.path.join(self.eng.archive_root, time.strftime("%Y-%m-%d"))
         self.assertEqual(open(os.path.join(day, "d", "sub", "a.bin"), "rb").read(), b"AAAA")
         self.assertEqual(open(os.path.join(day, "single.bin"), "rb").read(), b"S1")

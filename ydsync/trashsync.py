@@ -23,7 +23,7 @@ _lock = threading.Lock()
 def new_state():
     return {"state": "нет", "mode": "", "files": 0, "bytes": 0, "have_files": 0, "have_bytes": 0,
             "todo_files": 0, "todo_bytes": 0, "done_files": 0, "done_bytes": 0, "errors": 0,
-            "last_error": "", "t0": 0.0, "t1": 0.0}
+            "last_error": "", "t0": 0.0, "t1": 0.0, "now": [], "cur": ""}
 
 
 def _day(eng, deleted):
@@ -173,7 +173,12 @@ def run(eng, mode, stop):
         ex = cf.ThreadPoolExecutor(max_workers=WORKERS) if mode == "download" else None
         pending = []
 
+        active = []
+
         def job(e):
+            with eng.stat_lock:
+                active.append(e["origin"])
+                st["now"] = list(active)
             try:
                 if _fetch_one(eng, e, st, stop):
                     with eng.stat_lock:
@@ -183,6 +188,11 @@ def run(eng, mode, stop):
                 st["errors"] += 1
                 st["last_error"] = ("%s: %s" % (e["origin"], ex_))[:300]
                 log.warning("корзина: не сохранён %s: %s", e["origin"], ex_)
+            finally:
+                with eng.stat_lock:
+                    if e["origin"] in active:
+                        active.remove(e["origin"])
+                    st["now"] = list(active)
 
         try:
             for e in _entries(eng, stop):
@@ -190,6 +200,7 @@ def run(eng, mode, stop):
                     break
                 st["files"] += 1
                 st["bytes"] += e["size"]
+                st["cur"] = e["origin"]
                 if _have(eng, e):
                     st["have_files"] += 1
                     st["have_bytes"] += e["size"]
@@ -211,6 +222,7 @@ def run(eng, mode, stop):
             if ex is not None:
                 ex.shutdown(wait=True)
             st["t1"] = time.time()
+            st["now"], st["cur"] = [], ""
         log.info("корзина (%s): %s; файлов %d (%.1f ГБ), уже есть %d, недостающих %d (%.1f ГБ), сохранено %d, ошибок %d",
                  mode, st["state"], st["files"], st["bytes"] / 1e9, st["have_files"], st["todo_files"],
                  st["todo_bytes"] / 1e9, st["done_files"], st["errors"])
