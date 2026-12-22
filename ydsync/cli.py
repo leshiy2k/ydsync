@@ -131,6 +131,9 @@ def main(argv=None):
     pa.add_argument("action", choices=["app", "login", "status", "logout", "refresh"],
                     help="app: задать ClientID и пароль приложения; login: войти; status; logout; refresh: проверить обновление токена")
     sub.add_parser("rules", help="показать правила выбора и закрепления")
+    pz = sub.add_parser("autostart", help="автозапуск демона при входе (Linux: служба пользователя, Windows: Планировщик, macOS: LaunchAgent)")
+    pz.add_argument("action", choices=["on", "off", "status", "service-config"],
+                    help="on/off/status; service-config (Windows): напечатать настройки службы для WinSW (работа без входа пользователя)")
     for name, text in (("include", "синхронизировать папку или файл"),
                        ("exclude", "исключить папку или файл"),
                        ("forget", "убрать правило для пути"),
@@ -162,6 +165,17 @@ def main(argv=None):
 
     if args.cmd == "auth":
         return auth_cmd(args)
+
+    if args.cmd == "autostart":
+        from . import autostart
+        if args.action == "service-config":
+            print(autostart.winsw_xml(config=os.path.abspath(args.config)))
+            print("<!-- Сохрани как ydsync-service.xml рядом с WinSW (ydsync-service.exe), затем в консоли администратора:\n"
+                  "     ydsync-service.exe install /p   (спросит пароль учётной записи)\n     ydsync-service.exe start -->", file=sys.stderr)
+            return 0
+        ok, msg = autostart.run(args.action)
+        print(msg)
+        return 0 if ok else 1
 
     dry = bool(getattr(args, "dry_run", False))
     cfg, db, sel, eng = build(args, dry=dry)

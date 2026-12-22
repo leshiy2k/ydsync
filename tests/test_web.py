@@ -563,22 +563,30 @@ class TestFolderState(TestWeb):
         from ydsync import config as cfgmod
         import tempfile
         home = tempfile.mkdtemp()
-        old = os.environ.get("HOME"), os.environ.pop("XDG_CONFIG_HOME", None), os.environ.pop("XDG_DATA_HOME", None)
-        os.environ["HOME"] = home
-        os.environ["USERPROFILE"] = home                                   # Windows берёт домашний каталог отсюда
+        names = ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA")
+        old = {k: os.environ.pop(k, None) for k in names}
+        os.environ["HOME"] = os.environ["USERPROFILE"] = home              # Windows берёт домашний каталог из USERPROFILE
         try:
-            p = os.path.join(home, ".config", "ydsync", "config.toml")
+            ud = cfgmod.user_dirs()
+            p = os.path.join(ud["config_dir"], "config.toml")
             c = cfgmod.load(p)
             self.assertEqual(c["mirror_root"], os.path.join(home, "YandexDisk"))
-            self.assertEqual(c["state_dir"], os.path.join(home, ".local", "share", "ydsync"))
+            self.assertEqual(c["state_dir"], ud["state_dir"])
+            self.assertTrue(ud["state_dir"].startswith(home))
             cfgmod.update_file(p, {"mirror_root": "/x/YandexDisk"})      # каталог конфига создаётся сам
             self.assertEqual(cfgmod.load(p)["mirror_root"], "/x/YandexDisk")
             os.environ.pop("YDSYNC_CONFIG", None)
-            self.assertEqual(cfgmod.default_config_path().endswith(".config/ydsync/config.toml"),
-                             not os.path.exists("/.dockerenv") and not os.path.exists("/config/config.toml"))
+            if sys.platform.startswith("linux"):
+                self.assertEqual(cfgmod.default_config_path().endswith(".config/ydsync/config.toml"),
+                                 not os.path.exists("/.dockerenv") and not os.path.exists("/config/config.toml"))
+            else:
+                self.assertEqual(cfgmod.default_config_path(), p)
         finally:
-            if old[0] is not None:
-                os.environ["HOME"] = old[0]
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_public_links_marked_and_removed(self):
         self.post("/api/select", {"path": "/a", "selected": True})

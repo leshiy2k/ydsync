@@ -1,0 +1,73 @@
+import os
+import plistlib
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from ydsync import autostart  # noqa: E402
+
+NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+
+
+class TestAutostartFiles(unittest.TestCase):
+    def test_task_xml_is_valid_and_restarts_on_failure(self):
+        x = autostart.task_xml(["C:\\Program Files\\Python 3\\pythonw.exe", "-m", "ydsync", "daemon"], user="PC\\Иван")
+        root = ET.fromstring(x.encode("utf-8").split(b"?>", 1)[1])         # объявление UTF-16 для разбора отбрасываем
+        self.assertEqual(root.find("t:Triggers/t:LogonTrigger/t:UserId", NS).text, "PC\\Иван")
+        self.assertEqual(root.find("t:Settings/t:ExecutionTimeLimit", NS).text, "PT0S")
+        self.assertEqual(root.find("t:Settings/t:RestartOnFailure/t:Interval", NS).text, "PT1M")
+        self.assertEqual(root.find("t:Actions/t:Exec/t:Command", NS).text, "C:\\Program Files\\Python 3\\pythonw.exe")
+        self.assertEqual(root.find("t:Actions/t:Exec/t:Arguments", NS).text, "-m ydsync daemon")
+
+    def test_task_xml_escapes_special_characters(self):
+        x = autostart.task_xml(["C:\\a&b\\py.exe", "-m", "ydsync", "daemon"], user="D\\u<1>")
+        root = ET.fromstring(x.encode("utf-8").split(b"?>", 1)[1])
+        self.assertEqual(root.find("t:Actions/t:Exec/t:Command", NS).text, "C:\\a&b\\py.exe")
+        self.assertEqual(root.find("t:Principals/t:Principal/t:UserId", NS).text, "D\\u<1>")
+
+    def test_launchd_plist(self):
+        d = plistlib.loads(autostart.launchd_plist(["/usr/bin/python3", "-m", "ydsync", "daemon"], log="/tmp/y.log"))
+        self.assertEqual(d["Label"], autostart.LABEL)
+        self.assertTrue(d["RunAtLoad"])
+        self.assertEqual(d["KeepAlive"], {"SuccessfulExit": False})
+        self.assertEqual(d["ProgramArguments"][-1], "daemon")
+
+    def test_winsw_xml_has_no_password_and_restarts(self):
+        x = autostart.winsw_xml(["C:\\Py\\pythonw.exe", "-m", "ydsync", "daemon"], user="PC\\u", config="C:\\Users\\u\\AppData\\Roaming\\ydsync\\config.toml")
+        root = ET.fromstring(x)
+        self.assertEqual(root.find("id").text, "ydsync")
+        self.assertEqual(root.find("serviceaccount/username").text, "PC\\u")
+        self.assertIsNone(root.find("serviceaccount/password"))
+        self.assertEqual(root.find("onfailure").get("action"), "restart")
+        self.assertEqual(root.find("arguments").text, "-m ydsync daemon")
+        self.assertIn("YDSYNC_CONFIG", [e.get("name") for e in root.findall("env")])
+
+    def test_cli_service_config_prints_xml(self):
+        import io
+        import contextlib
+        from ydsync import cli
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main(["autostart", "service-config"])
+        self.assertEqual(rc, 0)
+        self.assertIn("<service>", buf.getvalue())
+
+
+@unittest.skipUnless(sys.platform == "win32", "задание Планировщика есть только в Windows")
+class TestWindowsTask(unittest.TestCase):
+    def test_create_query_delete(self):
+        name = "ydsync-test-%d" % os.getpid()
+        try:
+            ok, msg = autostart._win_on(name)
+            self.assertTrue(ok, msg)
+            ok, msg = autostart._win_status(name)
+            self.assertTrue(ok, msg)
+        finally:
+            ok, msg = autostart._win_off(name)
+        self.assertTrue(ok, msg)
+        self.assertFalse(autostart._win_status(name)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

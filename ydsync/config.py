@@ -1,4 +1,5 @@
 import os
+import sys
 
 try:
     import tomllib
@@ -107,10 +108,18 @@ DEFAULTS = {
 
 
 def user_dirs():
-    """Каталоги обычной (не Docker) установки: настройки в ~/.config, база в ~/.local/share, зеркало в ~/YandexDisk."""
+    """Каталоги обычной (не Docker) установки. Linux: настройки в ~/.config, база в ~/.local/share; Windows: %APPDATA% и
+    %LOCALAPPDATA%; macOS: ~/Library/Application Support. Зеркало везде в ~/YandexDisk."""
     home = os.path.expanduser("~")
-    cfgd = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "ydsync")
-    data = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "ydsync")
+    if os.name == "nt":
+        cfgd = os.path.join(os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming"), "ydsync")
+        data = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local"), "ydsync")
+    elif sys.platform == "darwin":
+        cfgd = os.path.join(home, "Library", "Application Support", "ydsync")
+        data = os.path.join(cfgd, "state")
+    else:
+        cfgd = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "ydsync")
+        data = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "ydsync")
     return {"config_dir": cfgd, "state_dir": data, "mirror_root": os.path.join(home, "YandexDisk")}
 
 
