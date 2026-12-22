@@ -76,9 +76,19 @@ def _browser_candidates():
 
 
 def open_app_window(url):
-    """Веб-интерфейс в отдельном окне без вкладок и адресной строки (chromium --app).
-    Нет такого браузера (например, только Firefox) — открываем обычной вкладкой."""
-    for exe in _browser_candidates():
+    """Веб-интерфейс открывается в браузере, выбранном у пользователя по умолчанию. Если он на Chromium
+    (Chrome, Яндекс Браузер, Edge, Brave…), то отдельным окном без вкладок (--app); иначе обычной вкладкой.
+    Браузер по умолчанию определить не удалось — берём первый найденный Chromium-подобный."""
+    from . import browser
+    default = browser.default_browser()
+    if default:
+        if os.path.isfile(default) and browser.is_chromium_like(default) and not browser.is_snap(default):
+            cands = [default]
+        else:
+            return QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))        # Firefox, Safari, snap-Chromium…
+    else:
+        cands = _browser_candidates()
+    for exe in cands:
         prof = os.path.join(app_dir(), "app-profile")
         try:
             os.makedirs(prof, exist_ok=True)
