@@ -275,8 +275,9 @@ class DB:
 
     # ---------- узлы удалённого дерева ----------
     def children(self, parent: str) -> list[sqlite3.Row]:
-        # без сброса буфера: во время обхода папка читается раньше, чем пишутся её дети
-        return self.q("SELECT path,type,md5,size,modified FROM nodes WHERE parent=?", (parent,), fresh=False)
+        # без сброса буфера: во время обхода папка читается раньше, чем пишутся её дети.
+        # На своём соединении потока, без общей блокировки: у большой папки запрос идёт секунды и не должен держать остальных
+        return self.qr("SELECT path,type,md5,size,modified FROM nodes WHERE parent=?", (parent,), fresh=False)
 
     def put_nodes(self, rows: list) -> None:
         if not rows:

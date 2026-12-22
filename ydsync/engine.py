@@ -969,11 +969,14 @@ class Engine:
         self.dl_rep.set()
 
     # ---------- файлы, которые не скачиваются ----------
-    def note_fail(self, p, err):
-        """Неудача скачивания: после fail_attempts попыток файл помечается ❌ и пробуется раз в fail_retry_hours."""
+    def note_fail(self, p, err, gone=False):
+        """Неудача скачивания: после fail_attempts попыток файл помечается ❌ и пробуется раз в fail_retry_hours.
+        gone: файла в облаке нет (404), повторять сразу незачем, ❌ ставится с первой попытки."""
         old = self.db.fail_get(p)
-        n = (old["n"] if old else 0) + 1
         lim = int(self.cfg["fail_attempts"])
+        n = (old["n"] if old else 0) + 1
+        if gone:
+            n = max(n, lim)
         now = time.time()
         nxt = now + (int(self.cfg["fail_retry_hours"]) * 3600 if n >= lim else 600)
         self.db.fail_put(p, n, now, nxt, str(err)[:300])
@@ -982,6 +985,8 @@ class Engine:
             log.warning("не скачивается (%d попыток), пометил ❌, следующая попытка через %d ч: %s: %s",
                         n, int(self.cfg["fail_retry_hours"]), p, err)
             self.ev("не скачивается", p, str(err)[:200])
+        elif n > lim:
+            log.warning("не скачан (повтор после ❌, всего попыток %d): %s: %s", n, p, err)
         else:
             log.warning("не скачан (%d из %d): %s: %s", n, lim, p, err)
 
@@ -994,7 +999,7 @@ class Engine:
             self.errors += 1
             log.error("%s", e)
             return
-        self.note_fail(p, e)
+        self.note_fail(p, e, gone=(st == 404))
 
     def fail_wait(self, p):
         """True, если файл сейчас отдыхает после неудач (повтор ещё не подошёл)."""
@@ -1362,8 +1367,8 @@ class Engine:
                 if self.fatal or self.interrupt.is_set():
                     break
                 p = r["path"]
-                if not self.wanted(p) or self.up.skip_download(p) or self.is_synced(r):
-                    continue
+                if not self.wanted(p) or self.up.skip_download(p) or self.is_synced(r) or self.fail_wait(p):
+                    continue                        # ❌-файл ждёт своего срока повтора, а не пробуется при каждом проходе
                 batch.append((p, r["md5"], r["size"], r["modified"]))
                 if len(batch) >= 500:
                     self.download_batch(batch)

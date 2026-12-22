@@ -1001,6 +1001,28 @@ class TestFailedFiles(Up):
         self.assertEqual(open(self.lp("/a/bad.bin"), "rb").read(), b"xxx")
         self.assertIsNone(self.eng.db.fail_get("/a/bad.bin"))
 
+    def test_404_marked_at_once_and_reconcile_respects_wait(self):
+        from ydsync.api import ApiError
+        self.fake.put("/a/gone.bin", b"y")
+        self.rules("+ /a\n")
+        real = self.eng.api.download_href
+        calls = []
+
+        def bad(p, *a, **k):
+            if p.endswith("gone.bin"):
+                calls.append(p)
+                raise ApiError("файл не найден в облаке (404)", 404)
+            return real(p, *a, **k)
+        self.eng.api.download_href = bad
+        self.cycle()
+        f = self.eng.db.fail_get("/a/gone.bin")
+        self.assertGreaterEqual(f["n"], 3)                       # ❌ с первой попытки
+        self.assertGreater(f["nxt"], time.time() + 3600)
+        n = len(calls)
+        self.eng.reconcile()                                     # общий проход не пробует файл до срока
+        self.eng.reconcile()
+        self.assertEqual(len(calls), n)
+
     def test_forbidden_403_and_missing_href_get_marked(self):
         from ydsync.api import ApiError
         self.fake.put("/a/blocked.bin", b"x")
