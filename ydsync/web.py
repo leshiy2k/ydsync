@@ -50,6 +50,8 @@ ACTIVE_TYPES = {"text/html", "image/svg+xml", "application/xhtml+xml", "applicat
 AUTH_LOCK = threading.Lock()
 
 
+BOOT = int(time.time())      # момент запуска процесса: по нему страница узнаёт, что демон перезапустился
+
 class LogRing(logging.Handler):
     """Журнал в памяти: общий буфер и отдельный список предупреждений и ошибок, чтобы их не вытесняла статистика."""
     NOISE = ("загрузка: ", "429 по методам")      # периодические строки статистики (раз в 30 с)
@@ -299,16 +301,28 @@ class App:
             pg["sec"] = int(time.time() - pg.get("t0", time.time()))
         return st
 
-    def empty_scan(self):
+    def empty_stop(self):
+        ev = getattr(self, "empty_stop_ev", None)
+        if ev is not None:
+            ev.set()
+
+    def empty_scan(self, deep=False, excluded=False):
         if self.empty_state.get("state") == "running":
             return
         pg = {"phase": "старт", "n": 0, "t0": time.time()}
         self.empty_state = {"state": "running", "items": [], "progress": pg}
+        self.empty_stop_ev = stop = threading.Event()
 
         def job():
             from . import empty
             try:
-                self.empty_state = {"state": "done", "items": empty.find(self.eng, pg), "at": time.time()}
+                items = empty.find(self.eng, pg)
+                partial = False
+                if deep:
+                    live, done = empty.find_live(self.eng, pg, stop, include_excluded=excluded)
+                    items = empty.merge(items, live)
+                    partial = not done
+                self.empty_state = {"state": "done", "items": items, "at": time.time(), "partial": partial}
             except Exception as e:
                 log.warning("поиск пустых папок: %s", e)
                 self.empty_state = {"state": "error", "items": [], "error": str(e)}
@@ -869,7 +883,7 @@ class App:
         active.sort(key=lambda a: -a["age"])
         st = self.api.stats
         return {
-            "version": __version__, "disk_version": self.disk_version(), "phase": eng.phase,
+            "version": __version__, "boot": BOOT, "disk_version": self.disk_version(), "phase": eng.phase,
             "speed_bps": (eng.bytes_done - b0) / dt if len(sp) > 1 else 0.0,
             "files_per_s": (eng.files_done - f0) / dt if len(sp) > 1 else 0.0,
             "limit_rps": round(self.api.limiter.rate, 1),
@@ -1134,7 +1148,9 @@ def make_handler(app, user, password):
                     self._send(200, {"ok": True, "n": app.eng.apply_held_remote(bool(body.get("delete")))})
                     return
                 elif path == "/api/empty/scan":
-                    app.empty_scan()
+                    app.empty_scan(bool(body.get("deep")), bool(body.get("excluded")))
+                elif path == "/api/empty/stop":
+                    app.empty_stop()
                 elif path == "/api/empty/delete":
                     paths = body.get("paths")
                     if not isinstance(paths, list) or not paths:

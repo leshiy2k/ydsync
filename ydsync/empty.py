@@ -146,3 +146,80 @@ def delete(eng, paths):
             r["ok"] = True
         log.info("пустая папка удалена: %s (%s)", p, r["msg"] or "ок")
     return res
+
+
+class _Stopped(Exception):
+    pass
+
+
+def find_live(eng, progress=None, stop=None, include_excluded=False):
+    """Пустые папки в тех частях облака, которых нет в индексе (папки, не выбранные для синхронизации): читает облако
+    через API, поэтому долго и по запросу на каждую папку. Папка пуста, если в ней и во всех вложенных нет файлов.
+    Явно исключённые («-») пропускаются, пока не попросят. Возвращает (список верхних пустых папок, закончен ли поиск)."""
+    pg = progress if progress is not None else {}
+    api = eng.api
+    empties = []
+    pg.update(phase="облако через API (невыбранные папки)", n=0)
+
+    seen = set()
+
+    def walk(path):
+        """True, если в папке (или глубже) есть файл или это неизвестно (прочитанное индексом, исключённое, ошибка)."""
+        if path in eng.scanned:
+            return True                                  # эту папку уже ищет обычный поиск по индексу
+        if path in seen:
+            return True
+        seen.add(path)
+        if stop is not None and stop.is_set():
+            raise _Stopped()
+        items = api.list_dir(path)
+        pg["n"] += 1
+        if items is None:
+            return True                                  # папки уже нет или не прочитать: пустой не объявляем
+        has = False
+        for it in items:
+            if it["type"] == "file":
+                has = True
+                continue
+            sub = posixpath.join(path, it["name"])
+            if not include_excluded and eng.sel.excluded(sub):
+                has = True                               # исключённое не трогаем и пустым не считаем
+            elif walk(sub):
+                has = True
+        if not has:
+            empties.append(path)
+        return has
+
+    done = True
+    try:
+        top = api.list_dir("/") or []
+        starts = [posixpath.join("/", it["name"]) for it in top if it["type"] == "dir"]
+        starts += list(eng.db.unscanned_dirs())          # невыбранные папки внутри прочитанных
+        for p in starts:
+            if p != "/" and (include_excluded or not eng.sel.excluded(p)):
+                walk(p)
+    except _Stopped:
+        done = False
+    found = [{"path": p, "cloud": True, "local": os.path.isdir(eng.local_path(p))} for p in sorted(set(empties))]
+    return merge(found, []), done
+
+
+def merge(a, b):
+    """Объединяет списки пустых папок, оставляя только самые верхние (вложенные считаются в «nested»)."""
+    items = {}
+    for it in list(a) + list(b):
+        items.setdefault(it["path"], dict(it))
+    keys = sorted(items)
+    top = []
+    for k in keys:
+        if top and k.startswith(top[-1] + "/"):
+            top_it = items[top[-1]]
+            top_it["nested"] = top_it.get("nested", 0) + 1 + items[k].get("nested", 0)
+            continue
+        top.append(k)
+    out = []
+    for k in top:
+        it = items[k]
+        it.setdefault("nested", 0)
+        out.append(it)
+    return out

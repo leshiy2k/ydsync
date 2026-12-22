@@ -381,6 +381,33 @@ class TestEmptyDirs(Up):
         self.assertFalse(os.path.exists(self.lp("/a/localempty")))
         self.assertTrue(os.path.exists(self.lp("/a/x.txt")))
 
+    def test_find_live_in_unselected_cloud_folders(self):
+        from ydsync import empty
+        self.fake.mkdir("/u")
+        self.fake.mkdir("/u/emptyA")
+        self.fake.mkdir("/u/emptyB")
+        self.fake.mkdir("/u/emptyB/deep")
+        self.fake.mkdir("/u/withfile")
+        self.fake.mkdir("/u/withfile/inner")
+        self.fake.put("/u/withfile/f.txt", b"f")
+        self.fake.mkdir("/ex")
+        self.fake.mkdir("/ex/emptyX")
+        self.rules("+ /a\n+ /e1\n+ /e2\n- /ex\n")
+        self.cycle()
+        self.assertNotIn("/u/emptyA", [i["path"] for i in empty.find(self.eng)])     # обычный поиск невыбранное не видит
+        live, done = empty.find_live(self.eng)
+        paths = [i["path"] for i in live]
+        self.assertTrue(done)
+        self.assertEqual(paths, ["/u/emptyA", "/u/emptyB", "/u/withfile/inner"])
+        self.assertEqual([i["nested"] for i in live], [0, 1, 0])
+        live2, _ = empty.find_live(self.eng, include_excluded=True)
+        self.assertIn("/ex", [i["path"] for i in live2])               # с исключёнными: /ex целиком пуста
+        stop = threading.Event()
+        stop.set()
+        part, done = empty.find_live(self.eng, stop=stop)
+        self.assertFalse(done)
+        self.assertEqual(part, [])
+
     def test_individually_selected_file_is_not_an_empty_folder(self):
         from ydsync import empty
         self.fake.put("/solo.txt", b"s")

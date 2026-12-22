@@ -165,7 +165,9 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <p class="chip" id="setmsg"></p></section>
   <section id="tab-empty" style="display:none"><div style="padding:8px 12px">
     <p class="meta">Ищу папки, в которых нет файлов ни в облаке, ни на устройстве (среди выбранных и уже прочитанных). Удалённые папки уходят в корзину Диска и исчезают с устройства.</p>
-    <button id="emptyscan">Найти пустые папки</button> <button id="emptydel" disabled>Удалить выбранные</button>
+    <button id="emptyscan">Найти пустые папки</button> <button id="emptystop" disabled>Остановить</button>
+    <label class="meta"><input type="checkbox" id="emptydeep"> и в невыбранных папках облака (читает облако через API, может идти долго)</label>
+    <label class="meta"><input type="checkbox" id="emptyexcl"> включая исключённые («−»)</label> <button id="emptydel" disabled>Удалить выбранные</button>
     <span class="meta" id="emptymsg"></span>
     <div id="emptylist" class="list" style="margin-top:8px"></div></div></section>
   <section id="tab-trash" style="display:none"><div style="padding:8px 0">
@@ -251,10 +253,34 @@ async function api(path, body) {
   return j;
 }
 
+// Перезапуск демона: страница остаётся как есть и ждёт, пока демон снова ответит (до 90 с), и только потом перезагружается
+async function waitRestart(where) {
+  window.restarting = true;
+  const t0 = Date.now();
+  let down = false;
+  await new Promise(r => setTimeout(r, 1500));
+  while (Date.now() - t0 < 90000) {
+    const sec = Math.round((Date.now() - t0) / 1000);
+    where.textContent = "Перезапуск демона, жду ответа… " + sec + " с";
+    try {
+      const r = await fetch("/api/status", {cache: "no-store"});
+      if (r.ok) {
+        const j = await r.json().catch(() => ({}));
+        if (down || (j.boot !== undefined && j.boot !== window.pageBoot)) { location.reload(); return; }
+      } else down = true;
+    } catch (e) { down = true; }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  window.restarting = false;
+  where.textContent = "Демон не ответил за 90 с. Проверь его и обнови страницу.";
+}
+
 // ---------- статус ----------
 async function refreshStatus() {
   let s;
-  try { s = await api("/api/status"); } catch (e) { $("phase").textContent = "нет связи с демоном"; return; }
+  try { s = await api("/api/status"); } catch (e) { if (!window.restarting) $("phase").textContent = "нет связи с демоном"; return; }
+  if (window.restarting) return;
+  if (window.pageBoot === undefined) window.pageBoot = s.boot;
   $("ver").textContent = s.version ? "v" + s.version : "";
   // страница, открытая до обновления, содержит старый скрипт: после перезапуска демона на новой версии перечитываем её сами
   if (s.version) {
@@ -293,7 +319,7 @@ async function refreshStatus() {
     "Установлена версия " + s.disk_version + ", работает " + s.version + ". ",
     h("button", {class: "pri", text: "Перезапустить", on: {click: async () => {
       try { await api("/api/restart", {}); } catch (x) {}
-      $("phase").textContent = "перезапуск…"; setTimeout(() => location.reload(), 4000);
+      waitRestart($("phase"));
     }}})));
   const u = s.upload || {};
   if (u.blocked_upload) b.append(h("div", {class: "banner"},
@@ -322,7 +348,7 @@ async function refreshStatus() {
     on: {click: () => { failOpen = true; $("failpanel").style.display = ""; loadFailed(); $("failpanel").scrollIntoView({block: "nearest"}); refreshStatus(); }}}));
   for (const t of (s.prio || [])) if (!(t.mode === "reread" && t.state === "готово")) b.append(h("div", {class: "banner", text: (t.mode === "reread" ? "🔄 Перечитываю: " : "⬇ Вне очереди: ") + t.path + " — " + t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "")}));
   if (s.move && s.move.state === "running") b.append(h("div", {class: "banner", text: "Перенос папки зеркала в " + s.move.to + ": " + (s.move.mode === "rename" ? "переименование…" : fmt(s.move.done) + " из " + fmt(s.move.total))}));
-  if (s.move && s.move.state === "done") { b.append(h("div", {class: "banner", text: "Перенос завершён, демон перезапускается…"})); setTimeout(() => location.reload(), 6000); }
+  if (s.move && s.move.state === "done") { b.append(h("div", {class: "banner", text: "Перенос завершён, демон перезапускается…"})); if (!window.restarting) waitRestart($("phase")); }
   if (s.move && s.move.state === "error") b.append(h("div", {class: "banner bad", text: "Перенос не удался: " + s.move.msg}));
   if (s.no_login) b.append(h("div", {class: "banner", text: "Нет входа в Яндекс: открой вкладку «Аккаунт» и нажми «Войти»."}));
   if (s.fatal) b.append(h("div", {class: "banner bad", text: "Остановлено: " + s.fatal}));
@@ -1167,8 +1193,9 @@ let emptyTimer = null;
 async function loadEmpty() {
   const j = await api("/api/empty"), box = $("emptylist");
   clearTimeout(emptyTimer);
+  $("emptystop").disabled = j.state !== "running";
   if (j.state === "running") { const g = j.progress || {}; $("emptymsg").textContent = "Идёт поиск: " + (g.phase || "") + (g.n ? ", обработано " + g.n.toLocaleString("ru-RU") : "") + (g.sec != null ? " (" + g.sec + " с)" : ""); emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500); return; }
-  $("emptymsg").textContent = j.state === "done" ? "Найдено папок: " + j.items.length : (j.state === "error" ? "Ошибка: " + j.error : "");
+  $("emptymsg").textContent = j.state === "done" ? "Найдено папок: " + j.items.length + (j.partial ? " (поиск остановлен, облако прочитано не всё)" : "") : (j.state === "error" ? "Ошибка: " + j.error : "");
   box.innerHTML = "";
   for (const it of j.items) {
     const cb = h("input", {type: "checkbox"}); cb.checked = true; cb.dataset.path = it.path;
@@ -1178,7 +1205,12 @@ async function loadEmpty() {
   }
   $("emptydel").disabled = !j.items.length;
 }
-$("emptyscan").addEventListener("click", async () => { await api("/api/empty/scan", {}); loadEmpty(); });
+$("emptyscan").addEventListener("click", async () => {
+  const deep = $("emptydeep").checked, excluded = deep && $("emptyexcl").checked;
+  if (deep && !confirm("Поиск в невыбранных папках читает облако через API: по запросу на каждую папку (около 8–10 папок в секунду), для больших разделов это часы. Его можно остановить кнопкой «Остановить». Продолжить?")) return;
+  await api("/api/empty/scan", {deep, excluded}); loadEmpty();
+});
+$("emptystop").addEventListener("click", async () => { await api("/api/empty/stop", {}); loadEmpty(); });
 $("emptydel").addEventListener("click", async () => {
   const paths = [...document.querySelectorAll("#emptylist input:checked")].map(x => x.dataset.path);
   if (!paths.length || !confirm("Удалить пустых папок: " + paths.length + "?\nВ облаке они уйдут в корзину Диска, с устройства удалятся.")) return;
@@ -1268,7 +1300,7 @@ $("setsave").addEventListener("click", async () => {
 });
 $("setrestart").addEventListener("click", async () => {
   if (!confirm("Перезапустить демон? Текущие загрузки продолжатся с места остановки.")) return;
-  await api("/api/restart", {}).catch(() => {}); $("setmsg").textContent = "Перезапуск…"; setTimeout(() => location.reload(), 6000);
+  await api("/api/restart", {}).catch(() => {}); waitRestart($("setmsg"));
 });
 $("actlink").addEventListener("click", () => { actOpen = !actOpen; refreshStatus(); });
 $("rescan").addEventListener("click", async () => { await api("/api/rescan", {}); refreshStatus(); });
