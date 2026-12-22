@@ -2,7 +2,7 @@ name: Тесты на Windows и macOS
 
 # Пробный прогон тестов на других системах: показывает, что в коде завязано на Linux.
 # Сборку пакетов и публикацию не затрагивает (это release.yml).
-run-name: тесты ${{ matrix.os }} ${{ github.sha }}
+run-name: тесты Windows и macOS ${{ github.sha }}
 
 on:
   workflow_dispatch:
