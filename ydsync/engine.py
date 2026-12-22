@@ -1107,21 +1107,17 @@ class Engine:
     def archive_ack(self):
         self.db.meta_set("archive_ack", time.time())
 
-    def clean_archive(self, force=False):
-        """Раз в сутки удаляет папки архива (archive_root/ГГГГ-ММ-ДД) старше archive_keep_days. Возвращает число удалённых папок."""
+    def archive_expired(self):
+        """Папки архива (ГГГГ-ММ-ДД), старше срока хранения: [(имя, путь)]. Срок 0 или архива нет: пусто."""
         days = int(self.cfg.get("archive_keep_days") or 0)
-        if days <= 0 or self.dry:
-            return 0
-        now = time.time()
-        if not force and now - float(self.db.meta_get("archive_cleaned", "0") or 0) < 20 * 3600:
-            return 0
-        self.db.meta_set("archive_cleaned", now)
+        if days <= 0:
+            return []
         limit = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
-        n = 0
         try:
             names = os.listdir(self.archive_root)
         except OSError:
-            return 0
+            return []
+        out = []
         for name in sorted(names):
             if len(name) != 10 or name >= limit:
                 continue
@@ -1130,8 +1126,22 @@ class Engine:
             except ValueError:
                 continue
             d = os.path.join(self.archive_root, name)
-            if not os.path.isdir(d):
-                continue
+            if os.path.isdir(d):
+                out.append((name, d))
+        return out
+
+    def clean_archive(self, force=False):
+        """Раз в сутки удаляет папки архива (archive_root/ГГГГ-ММ-ДД) старше archive_keep_days; force: сразу, без суточного
+        ожидания. Возвращает число удалённых папок."""
+        days = int(self.cfg.get("archive_keep_days") or 0)
+        if days <= 0 or self.dry:
+            return 0
+        now = time.time()
+        if not force and now - float(self.db.meta_get("archive_cleaned", "0") or 0) < 20 * 3600:
+            return 0
+        self.db.meta_set("archive_cleaned", now)
+        n = 0
+        for name, d in self.archive_expired():
             shutil.rmtree(d, ignore_errors=True)
             self.db.arch_del_prefix(d)
             n += 1

@@ -260,6 +260,23 @@ class TestEmptyProgress(TestWeb):
         self.assertIn("items", r)
 
 
+class TestArchiveCleanNow(TestWeb):
+    def test_clean_now_dry_and_real(self):
+        root = self.cfg["archive_root"]
+        old = os.path.join(root, "2020-01-01")
+        os.makedirs(os.path.join(old, "a"))
+        open(os.path.join(old, "a", "f.txt"), "w").write("x")
+        self.cfg["archive_keep_days"] = 30
+        r = self.post("/api/archive/clean", {"dry": True})
+        self.assertEqual(r["folders"], ["2020-01-01"])
+        self.assertTrue(os.path.exists(old))                       # пробный вызов ничего не удаляет
+        r = self.post("/api/archive/clean", {})
+        self.assertEqual(r["removed"], 1)
+        self.assertFalse(os.path.exists(old))
+        self.cfg["archive_keep_days"] = 0
+        self.assertEqual(self.post("/api/archive/clean", {"dry": True})["folders"], [])
+
+
 class TestOpen(TestWeb):
     def wait_job(self, jid, states=("done", "error", "cancelled")):
         deadline = time.time() + 15

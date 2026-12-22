@@ -176,7 +176,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <div id="trlist" class="xlist"></div><div id="trSent" class="meta" style="padding:10px 12px"></div></div></section>
   <section id="tab-arch" style="display:none"><div style="padding:8px 0">
     <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
-    <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arReload">Обновить</button><span class="meta" id="armsg"></span></div>
+    <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arClean">Очистить по сроку хранения</button><button id="arReload">Обновить</button><span class="meta" id="armsg"></span></div>
     <div class="xsplit">
       <aside class="treepane" id="artree"></aside>
       <div class="xright">
@@ -911,6 +911,18 @@ async function arAct(what) {
 }
 $("arRestore").addEventListener("click", () => arAct("restore"));
 $("arPurge").addEventListener("click", () => arAct("purge"));
+$("arClean").addEventListener("click", async () => {
+  try {
+    const d = await api("/api/archive/clean", {dry: true});
+    if (!d.days) { alert("Срок хранения архива не задан (0 = хранить всегда): удалять нечего."); return; }
+    if (!d.folders.length) { alert("Папок старше " + d.days + " дн. нет."); return; }
+    const sh = d.folders.length > 15 ? d.folders.slice(0, 15).join(", ") + " … (всего " + d.folders.length + ")" : d.folders.join(", ");
+    if (!confirm("Срок хранения: " + d.days + " дн. Будут удалены навсегда папки архива: " + sh + ". Продолжить?")) return;
+    const r = await api("/api/archive/clean", {});
+    alert("Удалено папок архива: " + r.removed);
+  } catch (x) { alert(x.message); }
+  loadArchive(undefined, true); refreshStatus();
+});
 $("arReload").addEventListener("click", () => loadArchive(undefined, true));
 $("arUp").addEventListener("click", () => loadArchive(arRel.split("/").slice(0, -1).join("/")));
 // --- корзина Диска ---

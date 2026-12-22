@@ -13,6 +13,7 @@
   GET  /api/trash_import               состояние сохранения корзины в архив
   POST /api/trash_import               action: scan | download | stop
   POST /api/archive/purge              удалить записи архива навсегда (rels)
+  POST /api/archive/clean              удалить папки архива старше срока хранения сразу (dry: только список)
   POST /api/confirm_delete             разрешить массовое удаление, остановленное защитой max_delete
 Все POST требуют заголовок X-YD (защита от запросов с чужих сайтов).
 """
@@ -1153,6 +1154,14 @@ def make_handler(app, user, password):
                     else:
                         res = archive.purge(app.eng, rels)
                     return self._send(200, res)
+                elif path == "/api/archive/clean":
+                    eng = app.eng
+                    days = int(app.cfg.get("archive_keep_days") or 0)
+                    if body.get("dry"):
+                        return self._send(200, {"days": days, "folders": [n for n, _ in eng.archive_expired()]})
+                    n = eng.clean_archive(force=True)
+                    app.cache.clear()
+                    return self._send(200, {"days": days, "removed": n})
                 elif path == "/api/trash_import":
                     from . import trashsync
                     act = str(body.get("action", ""))
