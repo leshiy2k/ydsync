@@ -933,6 +933,39 @@ class Main(QtWidgets.QWidget):
     def connection(self):
         SettingsDialog(self.client, self).exec_()
 
+    def check_update(self):
+        """Меню трея «Проверить обновление»: спрашивает демон, и если вышла новая версия, предлагает установить."""
+        try:
+            u = self.client.call("/api/update/check", {})
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "ydsync", "Не удалось проверить обновление: %s" % e)
+            return
+        if u.get("error"):
+            QtWidgets.QMessageBox.warning(self, "ydsync", "Не удалось проверить обновление: %s" % u["error"])
+            return
+        if not u.get("available"):
+            QtWidgets.QMessageBox.information(self, "ydsync", "Установлена последняя версия (%s)." % u.get("current", ""))
+            return
+        head = "Доступно обновление: %s (у вас %s)." % (u["latest"], u["current"])
+        if u.get("can_install"):
+            if QtWidgets.QMessageBox.question(self, "ydsync", head + "\nУстановить сейчас? Демон перезапустится.") \
+                    != QtWidgets.QMessageBox.Yes:
+                return
+            try:
+                self.client.call("/api/update/install", {})
+            except Exception as e:
+                QtWidgets.QMessageBox.warning(self, "ydsync", "Не удалось начать обновление: %s" % e)
+                return
+            QtWidgets.QMessageBox.information(self, "ydsync", "Обновление запущено. Ход и результат видны в окне ydsync; "
+                                              "демон перезапустится сам.")
+            return
+        link = u.get("dl_url") or u.get("url")
+        why = ("В настройках не указан вебхук Portainer (update_webhook)." if u.get("kind") == "docker"
+               else "На этой установке автоматическое обновление недоступно.")
+        if QtWidgets.QMessageBox.question(self, "ydsync", "%s\n%s\nОткрыть страницу выпуска?" % (head, why)) \
+                == QtWidgets.QMessageBox.Yes and link:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(link))
+
     def restart_daemon(self):
         """Меню трея «Перезапустить демон»: службу на этом компьютере перезапускает systemd, иначе просим демон выйти
         (его поднимает systemd или политика перезапуска Docker на NAS)."""
@@ -1058,6 +1091,7 @@ def main():
     act_scan = menu.addAction("Обновить сейчас")
     act_set = menu.addAction("Настройки…")
     act_conn = menu.addAction("Подключение к демону…")
+    act_upd = menu.addAction("Проверить обновление")
     act_restart = menu.addAction("Перезапустить демон")
     menu.addSeparator()
     act_quit = menu.addAction("Выход")
@@ -1068,6 +1102,7 @@ def main():
     act_scan.triggered.connect(win.rescan)
     act_set.triggered.connect(win.settings)
     act_conn.triggered.connect(win.connection)
+    act_upd.triggered.connect(win.check_update)
 
     def do_restart():
         if win.restart_daemon():
