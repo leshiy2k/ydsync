@@ -1,6 +1,7 @@
 import threading
 import hashlib
 import os
+import shutil
 import sys
 import time
 import unittest
@@ -31,7 +32,7 @@ class Up(Base):
             self.eng.cycle(full=True)
 
     def lp(self, p):
-        return os.path.join(self.m, p.lstrip("/"))
+        return os.path.join(self.m, *p.strip("/").split("/"))
 
     def write(self, p, data, mtime=None):
         os.makedirs(os.path.dirname(self.lp(p)), exist_ok=True)
@@ -1385,6 +1386,17 @@ class TestArchiveAlert(Up):
         self.assertIsNone(self.eng.archive_alert())                  # вернулись из архива: в счёт не идут
 
 
+def _fs_case_sensitive():
+    import tempfile
+    d = tempfile.mkdtemp()
+    try:
+        open(os.path.join(d, "a"), "w").close()
+        return not os.path.exists(os.path.join(d, "A"))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@unittest.skipUnless(_fs_case_sensitive(), "файловая система не различает регистр (Windows, macOS): два файла с именами, различающимися регистром, рядом не лягут")
 class TestCaseSensitiveNames(Up):
     def test_names_differing_only_in_case_coexist(self):
         self.fake.put("/a/text.txt", b"lower")

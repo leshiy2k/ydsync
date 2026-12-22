@@ -565,6 +565,7 @@ class TestFolderState(TestWeb):
         home = tempfile.mkdtemp()
         old = os.environ.get("HOME"), os.environ.pop("XDG_CONFIG_HOME", None), os.environ.pop("XDG_DATA_HOME", None)
         os.environ["HOME"] = home
+        os.environ["USERPROFILE"] = home                                   # Windows берёт домашний каталог отсюда
         try:
             p = os.path.join(home, ".config", "ydsync", "config.toml")
             c = cfgmod.load(p)

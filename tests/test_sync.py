@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def m(self, p):
-        return os.path.join(self.cfg["mirror_root"], p.lstrip("/"))
+        return os.path.join(self.cfg["mirror_root"], *p.strip("/").split("/"))
 
     def rules(self, text):
         with open(self.sel_path, "w", encoding="utf-8") as f:
@@ -58,7 +58,7 @@ class Base(unittest.TestCase):
             if ".ydsync-tmp" in d:
                 continue
             for f in fs:
-                out.add("/" + os.path.relpath(os.path.join(d, f), self.cfg["mirror_root"]))
+                out.add("/" + os.path.relpath(os.path.join(d, f), self.cfg["mirror_root"]).replace(os.sep, "/"))
         return out
 
 

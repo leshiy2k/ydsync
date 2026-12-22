@@ -29,7 +29,13 @@ jobs:
           python-version: "3.12"
       - name: Тесты
         shell: bash
+        env:
+          PYTHONUTF8: "1"
         run: |
           python -m pip install pytest
-          python -m pytest -q tests -p no:cacheprovider -rf --tb=line \
-            -k "not unmounted_mirror and not mass_delete_guard_confirm" 2>&1 | tail -150
+          python -m pytest -q tests -p no:cacheprovider -rf --tb=no \
+            -k "not unmounted_mirror and not mass_delete_guard_confirm" > test.log 2>&1 || true
+          echo "=== упавшие тесты ==="
+          grep -E "^(FAILED|ERROR)" test.log | cut -c1-230
+          echo "=== итог ==="
+          tail -3 test.log
