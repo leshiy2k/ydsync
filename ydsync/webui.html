@@ -1163,7 +1163,9 @@ async function loadAccount() {
   if (!$("cid").value) $("cid").value = i.client_id || "";
   $("accin").disabled = !i.app_configured;
   const f = i.flow, box = $("accflow");
-  if (!(f.state === "pending" && f.mode === "code" && box.dataset.code)) box.innerHTML = "";
+  const fkey = f.state === "pending" && f.mode !== "code" ? "dev|" + f.url + "|" + f.user_code : "";
+  // код и ссылку не перерисовываем при опросе, иначе выделение пропадает
+  if (!(f.state === "pending" && f.mode === "code" && box.dataset.code) && !(fkey && box.dataset.key === fkey)) { box.innerHTML = ""; box.dataset.key = ""; }
   if (f.state === "pending" && f.mode === "code") {
     if (accTimer) { clearInterval(accTimer); accTimer = null; }
     if (!box.dataset.code) {
@@ -1175,7 +1177,10 @@ async function loadAccount() {
     return;
   }
   box.dataset.code = "";
-  if (f.state === "pending") {
+  if (f.state === "pending" && box.dataset.key === fkey) {
+    if (!accTimer) accTimer = setInterval(loadAccount, 2000);
+  } else if (f.state === "pending") {
+    box.dataset.key = fkey;
     box.append(h("div", {style: "margin:6px 0"}, "Открой ", h("a", {href: f.url, target: "_blank", text: f.url}), " и введи код:"),
       h("div", {style: "font:700 28px ui-monospace,monospace;letter-spacing:3px", text: f.user_code}), h("div", {class: "chip", text: "Жду подтверждения…"}));
     if (!accTimer) accTimer = setInterval(loadAccount, 2000);
@@ -1188,7 +1193,15 @@ async function loadAccount() {
 $("accapp").addEventListener("click", async () => {
   try { await api("/api/auth/app", {client_id: $("cid").value, client_secret: $("csec").value}); $("csec").value = ""; loadAccount(); } catch (e) { alert(e.message); }
 });
-$("accin").addEventListener("click", async () => { try { await api("/api/auth/start", {}); loadAccount(); } catch (e) { alert(e.message); } });
+$("accin").addEventListener("click", async () => {
+  const w = window.open("about:blank", "_blank");          // окно открываем сразу по щелчку, иначе браузер заблокирует
+  try {
+    await api("/api/auth/start", {});
+    const i = await api("/api/auth");
+    if (w && i.flow && i.flow.url && i.flow.state === "pending") w.location = i.flow.url; else if (w) w.close();
+    loadAccount();
+  } catch (e) { if (w) w.close(); alert(e.message); }
+});
 $("accout").addEventListener("click", async () => { if (confirm("Выйти? Токен будет удалён с этой машины.")) { await api("/api/auth/logout", {}); loadAccount(); } });
 
 // ---------- журнал и вкладки ----------

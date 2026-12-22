@@ -2103,3 +2103,12 @@ class TestReread(Up):
     def test_reread_root_refused(self):
         with self.assertRaises(ValueError):
             self.eng.add_reread("/")
+
+
+class TestSkipSync(unittest.TestCase):
+    def test_service_folders_skipped(self):
+        from ydsync.uploader import skip_name
+        for n in (".sync", ".SYNC", ".DS_Store", "Thumbs.db"):
+            self.assertTrue(skip_name(n), n)
+        self.assertFalse(skip_name("sync"))
+        self.assertFalse(skip_name("my.sync.txt"))

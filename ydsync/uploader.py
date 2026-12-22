@@ -25,7 +25,8 @@ log = logging.getLogger("ydsync.up")
 RESUME_MIN = 32 << 20           # меньшие файлы после обрыва проще отправить заново
 RESUME_MARGIN = 16 << 20        # сколько отступить от «отправлено» (часть ушла в буферы и не дошла до сервера)
 
-SKIP_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "lost+found", "#recycle", "#snapshot", ".trash"}
+SKIP_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "lost+found", "#recycle", "#snapshot", ".trash",
+              ".sync"}                  # .sync: служебная папка родного клиента Яндекс Диска
 
 
 def md5_file(path):
