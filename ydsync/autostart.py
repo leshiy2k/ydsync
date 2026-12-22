@@ -20,6 +20,8 @@ LABEL = "io.github.leshiy2k.ydsync"
 def daemon_command():
     """Команда запуска демона: [исполняемый файл, аргументы...]. В Windows без консольного окна (pythonw)."""
     exe = sys.executable
+    if getattr(sys, "frozen", False):                       # собранный вид (PyInstaller): рядом лежит ydsync-daemon
+        return [os.path.join(os.path.dirname(exe), "ydsync-daemon" + (".exe" if os.name == "nt" else ""))]
     if os.name == "nt":
         w = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(w):
@@ -215,8 +217,9 @@ TRAY_LABEL = LABEL + ".tray"
 
 
 def tray_command():
-    cmd = daemon_command()
-    return cmd[:-2] + ["-m", "ydsync.tray", "--minimized"]
+    if getattr(sys, "frozen", False):
+        return [os.path.join(os.path.dirname(sys.executable), "ydsync-tray" + (".exe" if os.name == "nt" else "")), "--minimized"]
+    return daemon_command()[:-2] + ["-m", "ydsync.tray", "--minimized"]
 
 
 def _win_tray(on):

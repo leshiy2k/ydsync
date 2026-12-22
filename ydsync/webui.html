@@ -424,6 +424,7 @@ function dropHandlers(el, path) {
   el.addEventListener("dragleave", () => el.classList.remove("dropt"));
   el.addEventListener("drop", ev => { ev.preventDefault(); el.classList.remove("dropt"); dropOn(path, ev.ctrlKey); });
 }
+let treeShown = null, arShown = null;
 function renderTree() {
   const T = $("tree"); const keep = T.scrollTop; T.innerHTML = "";
   const add = (p, name, e, depth) => {
@@ -445,7 +446,8 @@ function renderTree() {
   };
   add("/", "Яндекс.Диск", null, 0);
   T.scrollTop = keep;
-  const s = T.querySelector(".sel");
+  // выбранную папку показываем только при смене выбора; при фоновом обновлении не возвращаем прокрутку к ней
+  const s = (treeShown !== cur) ? T.querySelector(".sel") : null; treeShown = cur;
   if (s) { const r = s.getBoundingClientRect(), t = T.getBoundingClientRect(); if (r.top < t.top || r.bottom > t.bottom) s.scrollIntoView({block: "nearest"}); }
 }
 
@@ -891,7 +893,7 @@ function renderArTree() {
   };
   add("", "Архив", 0);
   T.scrollTop = keep;
-  const s = T.querySelector(".sel");
+  const s = (arShown !== arRel) ? T.querySelector(".sel") : null; arShown = arRel;
   if (s) { const r = s.getBoundingClientRect(), t = T.getBoundingClientRect(); if (r.top < t.top || r.bottom > t.bottom) s.scrollIntoView({block: "nearest"}); }
 }
 function renderArCrumbs() {

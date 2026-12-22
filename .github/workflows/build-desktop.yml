@@ -1,0 +1,126 @@
+name: desktop
+run-name: ydsync для Windows и macOS ${{ github.ref_name }}
+# Установщики для компьютеров: Windows (Inno Setup, .exe) и macOS (.dmg с ydsync.app).
+# Запуск: метка v* (вместе с release) или вручную: Actions -> desktop -> Run workflow.
+# Подпись включается сама, если заданы секреты (см. packaging/desktop/README.md); без них установщики не подписаны.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      YDSYNC_CLIENT_SECRET: ${{ secrets.YDSYNC_CLIENT_SECRET }}
+      WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+      WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Пароль приложения и версия
+        shell: bash
+        run: |
+          if [ -n "$YDSYNC_CLIENT_SECRET" ]; then python -c "import json,os;print('CLIENT_SECRET = ' + json.dumps(os.environ['YDSYNC_CLIENT_SECRET']))" > ydsync/_secret.py; fi
+          echo "VER=$(python -c "import re;print(re.search(r'__version__ = \"(.+?)\"',open('ydsync/__init__.py').read()).group(1))")" >> "$GITHUB_ENV"
+      - name: Сборка программ
+        run: |
+          python -m pip install pyinstaller PyQt5 watchdog
+          python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
+          dist-desktop\ydsync\ydsync.exe --version
+      - name: Подпись программ
+        if: env.WIN_CERT_PFX != ''
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:WIN_CERT_PFX))
+          $st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          Get-ChildItem dist-desktop\ydsync -Filter *.exe | ForEach-Object {
+            & $st sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+          }
+      - name: Установщик
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VER" "/DSrcDir=..\..\dist-desktop\ydsync" packaging\desktop\ydsync.iss
+        shell: pwsh
+      - name: Подпись установщика
+        if: env.WIN_CERT_PFX != ''
+        shell: pwsh
+        run: |
+          $st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          & $st sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem dist-desktop\*-setup.exe).FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ydsync-windows
+          path: dist-desktop/*-setup.exe
+      - name: Приложить к выпуску
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "ydsync $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" dist-desktop/*-setup.exe --clobber
+
+  macos:
+    runs-on: macos-latest
+    env:
+      YDSYNC_CLIENT_SECRET: ${{ secrets.YDSYNC_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Пароль приложения и версия
+        run: |
+          if [ -n "$YDSYNC_CLIENT_SECRET" ]; then python -c "import json,os;print('CLIENT_SECRET = ' + json.dumps(os.environ['YDSYNC_CLIENT_SECRET']))" > ydsync/_secret.py; fi
+          echo "VER=$(python -c "import re;print(re.search(r'__version__ = \"(.+?)\"',open('ydsync/__init__.py').read()).group(1))")" >> "$GITHUB_ENV"
+      - name: Сборка программ
+        run: |
+          python -m pip install pyinstaller PyQt5 watchdog
+          python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
+          dist-desktop/ydsync/ydsync --version
+      - name: Приложение ydsync.app
+        run: bash packaging/desktop/make-app.sh dist-desktop/ydsync "dist-desktop/ydsync.app" "$VER"
+      - name: Подпись и нотаризация
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$MAC_CERT_P12" ]; then echo "сертификата нет: приложение без подписи"; exit 0; fi
+          echo "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p tmp build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p tmp build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k tmp build.keychain
+          codesign --force --deep --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" dist-desktop/ydsync.app
+          if [ -n "$APPLE_ID" ]; then
+            ditto -c -k --keepParent dist-desktop/ydsync.app "$RUNNER_TEMP/n.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/n.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple dist-desktop/ydsync.app
+          fi
+      - name: Образ .dmg
+        run: |
+          mkdir -p dist-desktop/dmg && cp -R dist-desktop/ydsync.app dist-desktop/dmg/ && ln -s /Applications dist-desktop/dmg/Applications
+          hdiutil create -volname ydsync -srcfolder dist-desktop/dmg -ov -format UDZO "dist-desktop/ydsync-$VER-macos.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ydsync-macos
+          path: dist-desktop/*.dmg
+      - name: Приложить к выпуску
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "ydsync $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" dist-desktop/*.dmg --clobber
