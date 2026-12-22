@@ -187,3 +187,7 @@ MIT, текст в файле [LICENSE](LICENSE).
 `python3 -m pytest -q tests` (или `python3 -m unittest discover -s tests`); имитация API внутри, сеть не нужна. Два теста (`test_unmounted_mirror_does_nothing`, `test_mass_delete_guard_confirm_and_restore`) иногда падают под сильной нагрузкой на машину; по отдельности проходят.
 
 Проверка типов: `python3 -m mypy --ignore-missing-imports --follow-imports=silent ydsync/db.py ydsync/selection.py ydsync/api.py` (остальные модули пока без аннотаций). Нагрузочные тесты на параллельную работу лежат в `tests/test_stress.py`.
+
+## Подпись кода
+
+Windows-установщик подписывается бесплатным сертификатом SignPath Foundation (после одобрения заявки), см. [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).

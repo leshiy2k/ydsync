@@ -18,6 +18,7 @@ jobs:
       YDSYNC_CLIENT_SECRET: ${{ secrets.YDSYNC_CLIENT_SECRET }}
       WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX_BASE64 }}
       WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +55,27 @@ jobs:
         run: |
           $st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
           & $st sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem dist-desktop\*-setup.exe).FullName
+      - name: Установщик без подписи (вход для SignPath)
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: ydsync-windows-unsigned
+          path: dist-desktop/*-setup.exe
+      - name: Подпись SignPath Foundation (бесплатно для открытых проектов)
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ydsync
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Подписанный установщик на место неподписанного
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: bash
+        run: cp -f signed/*-setup.exe dist-desktop/
       - uses: actions/upload-artifact@v4
         with:
           name: ydsync-windows
@@ -96,7 +118,11 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          if [ -z "$MAC_CERT_P12" ]; then echo "сертификата нет: приложение без подписи"; exit 0; fi
+          if [ -z "$MAC_CERT_P12" ]; then
+            echo "сертификата нет: подпись ad hoc (Apple Silicon не запускает совсем неподписанный код)"
+            codesign --force --deep --sign - dist-desktop/ydsync.app
+            exit 0
+          fi
           echo "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p tmp build.keychain
           security default-keychain -s build.keychain
