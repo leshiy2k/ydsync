@@ -1293,6 +1293,7 @@ class TestArchiveClean(Up):
             os.makedirs(d)
             open(os.path.join(d, "f.txt"), "w").write("x")
         os.makedirs(os.path.join(root, "notes"))
+        open(os.path.join(root, "notes", "n.txt"), "w").write("n")
         self.cfg["archive_keep_days"] = 30
         self.assertEqual(self.eng.clean_archive(force=True), 1)
         self.assertFalse(os.path.exists(os.path.join(root, "2020-01-01")))
@@ -1300,9 +1301,25 @@ class TestArchiveClean(Up):
         self.assertTrue(os.path.exists(os.path.join(root, "notes")))
         self.assertEqual(self.eng.clean_archive(), 0)                    # дважды за сутки не чистим
 
+    def test_empty_folders_in_archive_are_pruned_files_kept(self):
+        root = self.cfg["archive_root"]
+        day = time.strftime("%Y-%m-%d")
+        os.makedirs(os.path.join(root, day, "a", "b", "c"))
+        os.makedirs(os.path.join(root, day, "keep"))
+        open(os.path.join(root, day, "keep", "f.txt"), "w").write("x")
+        os.makedirs(os.path.join(root, "2020-02-02", "empty"))
+        self.cfg["archive_keep_days"] = 0                       # срок не задан: пустые папки всё равно убираются
+        self.assertEqual(self.eng.clean_archive(force=True), 0)
+        self.assertEqual(self.eng.pruned_empty, 5)              # a/b/c, a/b, a, 2020-02-02/empty, 2020-02-02
+        self.assertFalse(os.path.exists(os.path.join(root, day, "a")))
+        self.assertFalse(os.path.exists(os.path.join(root, "2020-02-02")))
+        self.assertTrue(os.path.exists(os.path.join(root, day, "keep", "f.txt")))
+        self.assertTrue(os.path.isdir(root))
+
     def test_zero_means_forever(self):
         root = self.cfg["archive_root"]
         os.makedirs(os.path.join(root, "2020-01-01"))
+        open(os.path.join(root, "2020-01-01", "f.txt"), "w").write("x")
         self.cfg["archive_keep_days"] = 0
         self.assertEqual(self.eng.clean_archive(force=True), 0)
         self.assertTrue(os.path.exists(os.path.join(root, "2020-01-01")))

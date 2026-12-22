@@ -914,12 +914,11 @@ $("arPurge").addEventListener("click", () => arAct("purge"));
 $("arClean").addEventListener("click", async () => {
   try {
     const d = await api("/api/archive/clean", {dry: true});
-    if (!d.days) { alert("Срок хранения архива не задан (0 = хранить всегда): удалять нечего."); return; }
-    if (!d.folders.length) { alert("Папок старше " + d.days + " дн. нет."); return; }
-    const sh = d.folders.length > 15 ? d.folders.slice(0, 15).join(", ") + " … (всего " + d.folders.length + ")" : d.folders.join(", ");
-    if (!confirm("Срок хранения: " + d.days + " дн. Будут удалены навсегда папки архива: " + sh + ". Продолжить?")) return;
+    const sh = !d.days ? "срок хранения не задан, по сроку ничего не удаляется" : (!d.folders.length ? "папок старше " + d.days + " дн. нет" :
+      "по сроку хранения (" + d.days + " дн.) будут удалены навсегда папки: " + (d.folders.length > 15 ? d.folders.slice(0, 15).join(", ") + " … (всего " + d.folders.length + ")" : d.folders.join(", ")));
+    if (!confirm("Очистка архива: " + sh + ". Также будут удалены пустые папки внутри архива. Продолжить?")) return;
     const r = await api("/api/archive/clean", {});
-    alert("Удалено папок архива: " + r.removed);
+    alert("Удалено папок по сроку: " + r.removed + ", пустых папок: " + r.empty);
   } catch (x) { alert(x.message); }
   loadArchive(undefined, true); refreshStatus();
 });

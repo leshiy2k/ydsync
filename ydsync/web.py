@@ -1161,7 +1161,7 @@ def make_handler(app, user, password):
                         return self._send(200, {"days": days, "folders": [n for n, _ in eng.archive_expired()]})
                     n = eng.clean_archive(force=True)
                     app.cache.clear()
-                    return self._send(200, {"days": days, "removed": n})
+                    return self._send(200, {"days": days, "removed": n, "empty": eng.pruned_empty})
                 elif path == "/api/trash_import":
                     from . import trashsync
                     act = str(body.get("action", ""))

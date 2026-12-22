@@ -85,6 +85,7 @@ class Engine:
         self.lu_off_until = 0.0
         self._aidx_dirty = set()       # папки архива, чей список в индексе устарел (см. archive.py)
         self._aidx_lock = threading.Lock()
+        self.pruned_empty = 0
         self.trash_imp = {}            # состояние сохранения корзины в архив (trashsync)
         self.arch_scan = {}            # состояние фонового прохода по архиву (archive.scan_all)
         self.lu_carry = set()          # папки, найденные контрольным опросом last-uploaded, ждут быстрого цикла
@@ -1130,13 +1131,41 @@ class Engine:
                 out.append((name, d))
         return out
 
+    def prune_empty_archive(self):
+        """Удаляет пустые папки внутри архива (остаются после ручной чистки файлов; сам archive_root не трогается).
+        Пока идёт сохранение корзины в архив, не работает: оно создаёт папки перед записью файла. Возвращает число папок."""
+        from . import trashsync
+        root = self.archive_root
+        if self.dry or not os.path.isdir(root) or trashsync._lock.locked():
+            return 0
+        n = 0
+        for r, _, _ in os.walk(root, topdown=False):
+            if r == root:
+                continue
+            try:
+                os.rmdir(r)
+                n += 1
+            except OSError:
+                pass
+        if n:
+            from . import archive as _ar
+            _ar.mark_dirty(self, root)
+            self._arch_idx = None
+            log.info("архив: удалено пустых папок: %d", n)
+        return n
+
     def clean_archive(self, force=False):
-        """Раз в сутки удаляет папки архива (archive_root/ГГГГ-ММ-ДД) старше archive_keep_days; force: сразу, без суточного
-        ожидания. Возвращает число удалённых папок."""
-        days = int(self.cfg.get("archive_keep_days") or 0)
-        if days <= 0 or self.dry:
+        """Раз в сутки удаляет папки архива (archive_root/ГГГГ-ММ-ДД) старше archive_keep_days и пустые папки внутри архива;
+        force: сразу, без суточного ожидания. Возвращает число удалённых по сроку папок."""
+        if self.dry:
             return 0
         now = time.time()
+        if force or now - float(self.db.meta_get("archive_pruned", "0") or 0) >= 20 * 3600:
+            self.db.meta_set("archive_pruned", now)
+            self.pruned_empty = self.prune_empty_archive()
+        days = int(self.cfg.get("archive_keep_days") or 0)
+        if days <= 0:
+            return 0
         if not force and now - float(self.db.meta_get("archive_cleaned", "0") or 0) < 20 * 3600:
             return 0
         self.db.meta_set("archive_cleaned", now)
