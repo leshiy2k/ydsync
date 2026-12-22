@@ -238,7 +238,8 @@ def coerce(kind, v):
             raise ValueError("допустимо: " + ", ".join(t[1:]))
     elif t[0] == "path":
         v = str(v).strip()
-        if not v.startswith("/") or ".." in v.split("/"):
+        parts = v.replace("\\", "/").split("/")
+        if not (v.startswith("/") or os.path.isabs(v)) or ".." in parts:      # C:\Users\... в Windows, /home/... в Linux
             raise ValueError("нужен абсолютный путь")
     else:
         v = str(v).strip()

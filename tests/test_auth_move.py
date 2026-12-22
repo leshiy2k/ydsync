@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from test_sync import Base          # noqa: E402
 from ydsync import auth, mover, web  # noqa: E402
+from ydsync import config as cfgmod  # noqa: E402
 
 
 class FakeOAuth:
@@ -118,8 +119,8 @@ class TestAuth(Base):
         self.assertEqual(shown[0]["user_code"], "abcd1234")
         self.assertEqual(self.store.token(), "AT1")
         self.assertEqual(self.store.info()["source"], "oauth")
-        mode = os.stat(self.store.path).st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+        if os.name != "nt":                                   # в Windows права доступа задаются списками ACL профиля, а не chmod
+            self.assertEqual(os.stat(self.store.path).st_mode & 0o777, 0o600)
         # новый объект (как другой процесс) видит тот же токен
         self.assertEqual(auth.TokenStore(self.cfg).token(), "AT1")
 
@@ -327,12 +328,12 @@ class TestWebAuthMove(Base):
         new = os.path.join(self.tmp, "newplace")
         code, js = self.call("/api/settings", {"values": {"mirror_root": new}})
         self.assertEqual(code, 400)
-        self.assertEqual(open(self.cp).read(), 'mirror_root = "%s"\n' % old)      # ничего не изменилось
+        self.assertEqual(cfgmod.load(self.cp)["mirror_root"], old)               # ничего не изменилось
         # «не переносить»: только конфиг, нужен перезапуск
         code, js = self.call("/api/settings", {"values": {"mirror_root": new}, "mirror_action": "keep"})
         self.assertEqual((code, js["restart_required"], js["moving"]), (200, ["mirror_root"], False))
         self.assertTrue(os.path.exists(os.path.join(old, "d", "f.txt")))
-        self.assertIn(new, open(self.cp).read())
+        self.assertEqual(cfgmod.load(self.cp)["mirror_root"], new)
 
     def test_mirror_move(self):
         old = self.cfg["mirror_root"]
@@ -344,7 +345,7 @@ class TestWebAuthMove(Base):
         self.assertTrue(self.restarted.wait(10))
         self.assertEqual(open(os.path.join(new, "d", "f.txt")).read(), "hi")
         self.assertFalse(os.path.exists(old))
-        self.assertIn(new, open(self.cp).read())
+        self.assertEqual(cfgmod.load(self.cp)["mirror_root"], new)
         self.assertEqual(self.call("/api/status")[1]["move"]["state"], "done")
 
     def test_mirror_move_bad_target_changes_nothing(self):
