@@ -409,6 +409,14 @@ class TestEmptyDirs(Up):
         self.assertFalse(done)
         self.assertEqual(part, [])
 
+    def test_found_items_are_reported_while_searching(self):
+        from ydsync import empty
+        pg = {}
+        res = empty.find(self.eng, pg)
+
+        self.assertIn("/e1", [i["path"] for i in pg["items"]])
+        self.assertEqual([i["path"] for i in empty.merge(pg["items"], [])], [i["path"] for i in res])
+
     def test_individually_selected_file_is_not_an_empty_folder(self):
         from ydsync import empty
         self.fake.put("/solo.txt", b"s")

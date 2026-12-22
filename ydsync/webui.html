@@ -1192,24 +1192,43 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("cl
   if (tab === "log") { loadLog().then(() => { $("logbox").scrollTop = 1e9; }); }
 }));
 let emptyTimer = null;
-async function loadEmpty() {
-  const j = await api("/api/empty"), box = $("emptylist");
-  clearTimeout(emptyTimer);
-  $("emptystop").disabled = j.state !== "running";
-  if (j.state === "running") { const g = j.progress || {}; $("emptymsg").textContent = "Идёт поиск: " + (g.phase || "") + (g.n ? ", обработано " + g.n.toLocaleString("ru-RU") : "") + (g.sec != null ? " (" + g.sec + " с)" : ""); emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500); return; }
-  $("emptymsg").textContent = j.state === "done" ? "Найдено папок: " + j.items.length + (j.partial ? " (поиск остановлен, облако прочитано не всё)" : "") : (j.state === "error" ? "Ошибка: " + j.error : "");
+let emptyOff = new Set(), emptyShown = -1;                  // emptyOff: снятые галочки (переживают обновление списка)
+function renderEmpty(items) {
+  const box = $("emptylist");
+  const sig = items.length + ":" + (items.length ? items[items.length - 1].path : "");
+  if (sig === emptyShown) return;                           // список не изменился: не перерисовываем (сохраняется прокрутка)
+  emptyShown = sig;
   box.innerHTML = "";
-  for (const it of j.items) {
-    const cb = h("input", {type: "checkbox"}); cb.checked = true; cb.dataset.path = it.path;
+  for (const it of items) {
+    const cb = h("input", {type: "checkbox"}); cb.checked = !emptyOff.has(it.path); cb.dataset.path = it.path;
+    cb.addEventListener("change", () => { if (cb.checked) emptyOff.delete(it.path); else emptyOff.add(it.path); });
     box.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:6px 12px"}, cb,
       h("span", {text: it.path + (it.nested ? " (+" + it.nested + " вложенных)" : "")}),
       h("span", {class: "meta", text: it.cloud ? (it.local ? "облако и устройство" : "облако") : "только устройство"})));
   }
+}
+async function loadEmpty() {
+  const j = await api("/api/empty");
+  clearTimeout(emptyTimer);
+  $("emptystop").disabled = j.state !== "running";
+  if (j.state === "running") {
+    const g = j.progress || {};
+    $("emptymsg").textContent = "Идёт поиск: " + (g.phase || "") + (g.n ? ", обработано " + g.n.toLocaleString("ru-RU") : "") + (g.sec != null ? " (" + g.sec + " с)" : "") +
+      (j.found ? ". Найдено пока: " + j.found.toLocaleString("ru-RU") : "");
+    renderEmpty(j.items || []);
+    $("emptydel").disabled = true;                          // удалять можно, когда поиск закончен
+    emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500);
+    return;
+  }
+  $("emptymsg").textContent = j.state === "done" ? "Найдено папок: " + j.items.length + (j.partial ? " (поиск остановлен, облако прочитано не всё)" : "") : (j.state === "error" ? "Ошибка: " + j.error : "");
+  emptyShown = -1;
+  renderEmpty(j.items);
   $("emptydel").disabled = !j.items.length;
 }
 $("emptyscan").addEventListener("click", async () => {
   const deep = $("emptydeep").checked, excluded = deep && $("emptyexcl").checked;
   if (deep && !confirm("Поиск в невыбранных папках читает облако через API: по запросу на каждую папку (около 8–10 папок в секунду), для больших разделов это часы. Его можно остановить кнопкой «Остановить». Продолжить?")) return;
+  emptyOff = new Set(); emptyShown = -1;
   await api("/api/empty/scan", {deep, excluded}); loadEmpty();
 });
 $("emptystop").addEventListener("click", async () => { await api("/api/empty/stop", {}); loadEmpty(); });

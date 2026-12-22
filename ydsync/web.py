@@ -299,6 +299,11 @@ class App:
         pg = st.get("progress")
         if st.get("state") == "running" and pg:
             pg["sec"] = int(time.time() - pg.get("t0", time.time()))
+            from . import empty
+            found = list(pg.get("items", ()))
+            # найденное по ходу поиска (самые верхние папки; список может ещё дополниться и укрупниться)
+            return {"state": "running", "items": empty.merge(found[:20000], [])[:3000], "found": len(found),
+                    "progress": {k: v for k, v in pg.items() if k != "items"}}
         return st
 
     def empty_stop(self):

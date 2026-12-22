@@ -27,6 +27,7 @@ def local_dir_empty(lp):
 def find(eng, progress=None):
     """progress: словарь, в который пишется ход поиска (phase, n), чтобы интерфейс показывал, что поиск идёт."""
     pg = progress if progress is not None else {}
+    pg.setdefault("items", [])                    # найденное по ходу: интерфейс показывает это, не дожидаясь конца
     db = eng.db
     counts = set()                                # папки, под которыми есть файл
     file_paths = set()
@@ -57,6 +58,7 @@ def find(eng, progress=None):
         lp = eng.local_path(d)
         if local_dir_empty(lp):
             found[d] = {"path": d, "cloud": True, "local": os.path.isdir(lp)}
+            pg["items"].append(found[d])
     # папки только на NAS (в облаке неизвестны) без файлов
     pg.update(phase="папки на устройстве", n=0)
     for d, subs, files in os.walk(eng.root):
@@ -68,6 +70,7 @@ def find(eng, progress=None):
         p = "/" + rel.replace(os.sep, "/")
         if p not in known and not _has_file_local(d):
             found[p] = {"path": p, "cloud": False, "local": True}
+            pg["items"].append(found[p])
     # оставляем только самые верхние
     keys = sorted(found)
     top = []
@@ -157,6 +160,7 @@ def find_live(eng, progress=None, stop=None, include_excluded=False):
     через API, поэтому долго и по запросу на каждую папку. Папка пуста, если в ней и во всех вложенных нет файлов.
     Явно исключённые («-») пропускаются, пока не попросят. Возвращает (список верхних пустых папок, закончен ли поиск)."""
     pg = progress if progress is not None else {}
+    pg.setdefault("items", [])
     api = eng.api
     empties = []
     pg.update(phase="облако через API (невыбранные папки)", n=0)
@@ -188,6 +192,7 @@ def find_live(eng, progress=None, stop=None, include_excluded=False):
                 has = True
         if not has:
             empties.append(path)
+            pg["items"].append({"path": path, "cloud": True, "local": os.path.isdir(eng.local_path(path))})
         return has
 
     done = True
