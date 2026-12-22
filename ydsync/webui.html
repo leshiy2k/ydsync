@@ -109,7 +109,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <span class="sp"></span>
     <button id="rescan" title="Полный обход выбранных папок прямо сейчас">Обновить сейчас</button>
   </div>
-  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a></div>
+  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a></div>
   <div id="failpanel" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--bd,#8884);border-radius:6px;padding:6px;margin:4px 0"></div>
   <div class="top" style="margin-top:2px"><span class="chip" id="scaninfo" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
   <div class="bar"><i id="barfill"></i></div>
@@ -293,6 +293,14 @@ async function refreshStatus() {
     ? "Читаю: " + s.scan_dirs[0] + (s.scan_dirs.length > 1 ? " (+" + (s.scan_dirs.length - 1) + " параллельно)" : "") + " · прочитано папок: " + s.dirs_done : "";
   const qn = s.queue || {files: 0, bytes: 0};
   $("queueinfo").textContent = qn.files ? "В очереди на скачивание: " + qn.files + " файлов · " + fmt(qn.bytes) : "";
+  const di = $("diskinfo"), dk = s.disk && s.disk.items || [];
+  di.innerHTML = ""; di.style.color = "";
+  for (const d of dk) {
+    const low = s.disk.min_free && d.free < s.disk.min_free * 2;
+    const nm = d.roles.map(r => r === "mirror" ? "зеркало" : "архив").join(" и ");
+    di.append(h("span", {style: low ? "color:var(--bad,#c33);font-weight:600" : "", title: d.path + "\nвсего " + fmt(d.total),
+      text: (di.childNodes.length ? " · " + nm + ": " : "Свободно (" + nm + "): ") + fmt(d.free) + " из " + fmt(d.total)}));
+  }
   const t = s.totals;
   if (t) {
     const pct = t.sel_bytes ? Math.min(100, t.done_bytes * 100 / t.sel_bytes) : 100;

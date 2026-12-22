@@ -26,6 +26,7 @@ from urllib.parse import quote
 import json
 import logging
 import os
+import shutil
 import posixpath
 import re
 import sys
@@ -833,6 +834,23 @@ class App:
             threading.Thread(target=work, daemon=True).start()
         return self._tot[1]
 
+    def _disk_info(self):
+        """Свободное место на разделах зеркала и архива (один раздел показывается один раз)."""
+        out, seen = [], {}
+        for key, path in (("mirror", self.cfg.get("mirror_root")), ("archive", self.cfg.get("archive_root"))):
+            if not path:
+                continue
+            r = _disk_free(path)
+            if r is None:
+                continue
+            free, total, dev = r
+            if dev in seen:
+                seen[dev]["roles"].append(key)
+                continue
+            seen[dev] = {"roles": [key], "path": path, "free": free, "total": total}
+            out.append(seen[dev])
+        return {"items": out, "min_free": int(float(self.cfg.get("min_free_gb") or 0) * (1 << 30))}
+
     def _live_totals(self):
         """Итоги считаются раз в TTL; между пересчётами добавляем то, что скачано с момента снимка."""
         t = self.totals()
@@ -908,8 +926,26 @@ class App:
             "scan_dirs": sorted(eng.scan_cur.values())[:6], "dirs_done": eng.dirs_done,
             "totals": self._live_totals(), "rules": len(self.sel.rules), "pins": len(eng.pins),
             "session_files": eng.files_done, "session_bytes": eng.bytes_done,
+            "disk": self._disk_info(),
             "move": eng.move_state, "no_login": self.api.store.info()["source"] == "none",
         }
+
+
+def _disk_free(path):
+    """(свободно, всего, устройство) раздела, на котором лежит path или ближайшая существующая папка выше."""
+    p = os.path.abspath(path)
+    for _ in range(64):
+        if os.path.isdir(p):
+            break
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    try:
+        du = shutil.disk_usage(p)
+        return du.free, du.total, os.stat(p).st_dev
+    except OSError:
+        return None
 
 
 def make_handler(app, user, password):

@@ -662,3 +662,15 @@ class TestThreadsDump(TestWeb):
         d = self.get("/api/threads")
         self.assertTrue(d["threads"])
         self.assertTrue(all(t["stack"] for t in d["threads"]))
+
+
+class TestDiskInfo(TestWeb):
+    def test_status_has_free_space_for_mirror_and_archive(self):
+        d = self.get("/api/status")["disk"]
+        self.assertTrue(d["items"])
+        roles = [r for it in d["items"] for r in it["roles"]]
+        self.assertIn("mirror", roles)
+        self.assertIn("archive", roles)
+        for it in d["items"]:
+            self.assertGreater(it["total"], 0)
+            self.assertLessEqual(it["free"], it["total"])
