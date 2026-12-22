@@ -545,7 +545,7 @@ class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, client, parent=None):
         super().__init__(parent)
         self.client = client
-        self.setWindowTitle("ydsync: настройки")
+        self.setWindowTitle("ydsync: подключение и аккаунт")
         self.resize(560, 560)
         self.edits = {}
         self.restart_needed = []
@@ -615,11 +615,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.b_in.clicked.connect(self.login)
         self.b_out.clicked.connect(self.logout)
 
-        # --- вкладка «Демон» (поля приходят с демона) ---
-        self.daemon_tab = QtWidgets.QScrollArea()
-        self.daemon_tab.setWidgetResizable(True)
-        self.tabs.insertTab(0, self.daemon_tab, "Синхронизация")
-        self.msg = QtWidgets.QLabel("")
+        # настройки синхронизации живут в веб-интерфейсе (вкладка «Настройки»), здесь только подключение и вход
+        self.writable = False
+        self.msg = QtWidgets.QLabel("Подключение к демону и вход в Яндекс. Остальные настройки: окно ydsync, вкладка «Настройки».")
         self.msg.setWordWrap(True)
         lay.addWidget(self.msg)
         row = QtWidgets.QHBoxLayout()
@@ -632,11 +630,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.b_save.clicked.connect(self.save)
         self.b_restart.clicked.connect(self.restart)
         self.b_close.clicked.connect(self.accept)
-        self.load()
         self.load_acc()
         self.tabs.setCurrentIndex(0)
 
     def load(self):
+        return
+
+    def _load_unused(self):
         body = QtWidgets.QWidget()
         form = QtWidgets.QFormLayout(body)
         self.edits = {}
@@ -878,14 +878,16 @@ class Main(QtWidgets.QWidget):
         self.b_browse = QtWidgets.QPushButton("Обзор папок и файлов")
         self.b_web = QtWidgets.QPushButton("В браузере")
         self.b_set = QtWidgets.QPushButton("Настройки")
+        self.b_conn = QtWidgets.QPushButton("Подключение")
         self.b_scan = QtWidgets.QPushButton("Обновить сейчас")
-        for b in (self.b_browse, self.b_web, self.b_scan, self.b_set):
+        for b in (self.b_browse, self.b_web, self.b_scan, self.b_set, self.b_conn):
             row.addWidget(b)
         lay.addLayout(row)
         self.browser = Browser(client)
         self.b_browse.clicked.connect(self.show_browser)
         self.b_web.clicked.connect(self.open_web)
         self.b_set.clicked.connect(self.settings)
+        self.b_conn.clicked.connect(self.connection)
         self.b_scan.clicked.connect(self.rescan)
         self.state = ("grey", "Нет данных")
 
@@ -920,6 +922,15 @@ class Main(QtWidgets.QWidget):
         QtGui.QDesktopServices.openUrl(QtCore.QUrl(DISK_URL))
 
     def settings(self):
+        """Настройки синхронизации: вкладка «Настройки» веб-интерфейса. Демон не отвечает — окно подключения."""
+        try:
+            self.client.call("/api/status")
+        except Exception:
+            QtWidgets.QMessageBox.information(self, "ydsync", "Демон не отвечает. Проверь адрес и пароль.")
+            return self.connection()
+        open_app_window(self.client.conf["url"].rstrip("/") + "/#set")
+
+    def connection(self):
         SettingsDialog(self.client, self).exec_()
 
     def restart_daemon(self):
@@ -1046,6 +1057,7 @@ def main():
     act_show = menu.addAction("Окно состояния")
     act_scan = menu.addAction("Обновить сейчас")
     act_set = menu.addAction("Настройки…")
+    act_conn = menu.addAction("Подключение к демону…")
     act_restart = menu.addAction("Перезапустить демон")
     menu.addSeparator()
     act_quit = menu.addAction("Выход")
@@ -1055,6 +1067,7 @@ def main():
     act_dir.triggered.connect(win.open_mirror)
     act_scan.triggered.connect(win.rescan)
     act_set.triggered.connect(win.settings)
+    act_conn.triggered.connect(win.connection)
 
     def do_restart():
         if win.restart_daemon():

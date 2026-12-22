@@ -1380,6 +1380,12 @@ $("rescan").addEventListener("click", async () => { await api("/api/rescan", {})
 go("/"); refreshStatus();
 setInterval(refreshStatus, 3000);
 setInterval(() => { if (tab === "tree") loadTree(false); else loadLog(); }, 8000);
+// открытие сразу на нужной вкладке: http://адрес/#set (из значка в трее)
+setTimeout(() => {
+  const t0 = decodeURIComponent(location.hash.slice(1) || "");
+  const b0 = t0 && document.querySelector('nav.tabs button[data-t="' + t0.replace(/[^a-z]/g, "") + '"]');
+  if (b0) b0.click();
+}, 0);
 </script>
 </body>
 </html>
