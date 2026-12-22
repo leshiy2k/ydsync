@@ -120,7 +120,7 @@ jobs:
         run: |
           if [ -z "$MAC_CERT_P12" ]; then
             echo "сертификата нет: подпись ad hoc (Apple Silicon не запускает совсем неподписанный код)"
-            codesign --force --deep --sign - dist-desktop/ydsync.app
+            bash packaging/desktop/sign-app.sh dist-desktop/ydsync.app -
             exit 0
           fi
           echo "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
@@ -129,7 +129,7 @@ jobs:
           security unlock-keychain -p tmp build.keychain
           security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k tmp build.keychain
-          codesign --force --deep --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" dist-desktop/ydsync.app
+          bash packaging/desktop/sign-app.sh dist-desktop/ydsync.app "$MAC_SIGN_IDENTITY" --options runtime --timestamp
           if [ -n "$APPLE_ID" ]; then
             ditto -c -k --keepParent dist-desktop/ydsync.app "$RUNNER_TEMP/n.zip"
             xcrun notarytool submit "$RUNNER_TEMP/n.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
