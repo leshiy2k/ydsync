@@ -75,6 +75,7 @@ DEFAULTS = {
     # выгрузка на Диск (двусторонняя синхронизация); по умолчанию выключена
     "upload_enabled": False,
     "upload_empty_dirs": False,
+    "fs_names": "auto",               # имена на устройстве: auto (Windows/macOS: без учёта регистра), on, off
     "upload_instant": True,           # следить за зеркалом через inotify и выгружать почти сразу
     "trash_poll_minutes": 60,         # как часто читать корзину Диска, чтобы заметить удаления в облаке (0 = выкл)
     "upload_workers": 2,

@@ -268,14 +268,14 @@ class App:
 
     def local_only(self, path, items):
         """Файлы и папки, которые есть только на NAS (ждут выгрузки в облако)."""
-        from .engine import fs_name
         from .uploader import skip_name
-        lp = self.eng.root if path == "/" else self.eng.local_path(path)
-        known = {fs_name(it["name"]) for it in items}
+        eng = self.eng
+        lp = eng.root if path == "/" else eng.local_path(path)
+        known = {eng.rev_key(eng.local_comp(posixpath.join(path, it["name"]))) for it in items}
         out = []
         try:
             for e in os.scandir(lp):
-                if e.name in known or skip_name(e.name):
+                if eng.rev_key(e.name) in known or skip_name(e.name):
                     continue
                 try:
                     if e.is_dir(follow_symlinks=False):

@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS local(
 CREATE TABLE IF NOT EXISTS noup(path TEXT PRIMARY KEY, size INTEGER, mtime REAL);
 CREATE TABLE IF NOT EXISTS pins(path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS fsnames(path TEXT PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS links(path TEXT PRIMARY KEY, parent TEXT, url TEXT);
 CREATE INDEX IF NOT EXISTS links_parent ON links(parent);
 CREATE TABLE IF NOT EXISTS dlq(path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, modified TEXT);
@@ -292,7 +293,19 @@ class DB:
             self.c.execute("DELETE FROM nodes WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
             self.c.execute("DELETE FROM dirs WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
             self.c.execute("DELETE FROM links WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
+            self.c.execute("DELETE FROM fsnames WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
             self.c.execute("COMMIT")
+
+    # ---------- имена на устройстве, отличающиеся от облачных (регистр, запрещённые символы Windows) ----------
+    def fsnames_all(self) -> dict:
+        return {r["path"]: r["name"] for r in self.q("SELECT path,name FROM fsnames", fresh=False)}
+
+    def fsnames_put(self, rows: dict) -> None:
+        if rows:
+            with self.lock:
+                self.c.execute("BEGIN")
+                self.c.executemany("INSERT OR REPLACE INTO fsnames(path,name) VALUES(?,?)", list(rows.items()))
+                self.c.execute("COMMIT")
 
     # ---------- журнал изменений ----------
     def event_add(self, kind: str, path: str, info: str = "") -> None:

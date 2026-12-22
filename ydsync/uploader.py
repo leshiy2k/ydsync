@@ -130,7 +130,6 @@ class Uploader:
 
     def remote_of(self, ld):
         """Локальная папка зеркала -> путь в облаке (с учётом сокращённых длинных имён)."""
-        from .engine import fs_name
         rel = os.path.relpath(ld, self.eng.root)
         if rel == ".":
             return "/"
@@ -139,7 +138,7 @@ class Uploader:
             cname = comp
             for n in self.eng.db.children(p):
                 nm = posixpath.basename(n["path"])
-                if fs_name(nm) == comp:
+                if self.eng.rev_key(self.eng.local_comp(n["path"])) == self.eng.rev_key(comp):
                     cname = nm
                     break
             p = posixpath.join(p, cname)
@@ -326,9 +325,8 @@ class Uploader:
         names = {}
         for n in eng.db.children(rp):
             names[posixpath.basename(n["path"])] = n
-        # локальное имя -> облачное (для сокращённых длинных имён)
-        from .engine import fs_name
-        rev = {fs_name(k): k for k in names}
+        # локальное имя -> облачное (сокращённые длинные имена, суффиксы коллизий регистра, имена Windows)
+        rev = eng.cloud_rev(rp, names)
         try:
             entries = list(os.scandir(lp))
         except OSError:
@@ -338,7 +336,7 @@ class Uploader:
                 raise ScanAborted()
             if skip_name(e.name):
                 continue
-            cname = rev.get(e.name, e.name)
+            cname = rev.get(eng.rev_key(e.name), e.name)
             p = posixpath.join(rp, cname)
             try:
                 if e.is_dir(follow_symlinks=False):
@@ -358,9 +356,8 @@ class Uploader:
         lp = eng.local_path(d) if d != "/" else eng.root
         if not os.path.isdir(lp):
             return
-        from .engine import fs_name
         names = {posixpath.basename(n["path"]) for n in eng.db.children(d)}
-        rev = {fs_name(k): k for k in names}
+        rev = eng.cloud_rev(d, names)
         try:
             entries = list(os.scandir(lp))
         except OSError:
@@ -368,7 +365,7 @@ class Uploader:
         for e in entries:
             if skip_name(e.name):
                 continue
-            cname = rev.get(e.name, e.name)
+            cname = rev.get(eng.rev_key(e.name), e.name)
             p = posixpath.join(d, cname)
             if eng.wanted(p) or eng.maybe_below(p) or eng.sel.excluded(p):
                 continue                                   # уже выбранное (обходится отдельно) или исключённое

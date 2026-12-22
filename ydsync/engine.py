@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 
+from . import names as _names
 from .api import ApiError, Cancelled
 from .db import sub_range
 from .uploader import Uploader
@@ -73,6 +74,15 @@ class Engine:
                     os.makedirs(d, exist_ok=True)
                 except OSError as e:
                     log.warning("не удалось создать %s: %s", d, e)
+        # имена на устройстве: Windows и macOS не различают регистр, Windows запрещает часть имён (см. names.py);
+        # fs_names: auto (по системе и пробному файлу), on (всё включено, в том числе для проверки), off
+        mode = str(cfg.get("fs_names", "auto")).lower()
+        self.fs_win = mode == "on" or (mode == "auto" and os.name == "nt")
+        self.fs_ci = mode == "on" or (mode == "auto" and (os.name == "nt" or _names.case_insensitive(self.root)))
+        self.fsn = db.fsnames_all()                      # облачный путь -> имя на устройстве, только отличающиеся от правила
+        self.fsn_by_parent = {}
+        for _p, _n in self.fsn.items():
+            self.fsn_by_parent.setdefault(posixpath.dirname(_p) or "/", {})[posixpath.basename(_p)] = _n
         self.scanned = db.scanned_set()
         self.walk_done = None
         self.rule_paths = set()         # пути из правил и закреплений текущего цикла
@@ -573,10 +583,52 @@ class Engine:
         return self.sel.signature() + "|" + ",".join(sorted(self.pins))
 
     # ---------- локальные пути ----------
+    def plain_comp(self, name):
+        """Имя на устройстве по правилу без состояния: сокращение длинного (и запрещённых имён Windows)."""
+        n = fs_name(name)
+        return _names.sanitize_win(n) if self.fs_win else n
+
+    def local_comp(self, cloud_path):
+        """Последний компонент облачного пути на устройстве (с учётом таблицы коллизий регистра)."""
+        return self.fsn.get(cloud_path) or self.plain_comp(posixpath.basename(cloud_path))
+
+    def rev_key(self, local_name):
+        """Ключ сравнения имён на устройстве (без учёта регистра, если файловая система его не различает)."""
+        return _names.fold(local_name) if self.fs_ci else local_name
+
+    def cloud_rev(self, parent, cloud_names):
+        """{ключ имени на устройстве: облачное имя} для детей папки parent."""
+        return {self.rev_key(self.local_comp(posixpath.join(parent, k))): k for k in cloud_names}
+
+    def assign_names(self, parent, items):
+        """items: [(облачное имя, 'file'|'dir')] папки parent. Назначает имена на устройстве, если у устройства
+        есть ограничения; запоминает те, что отличаются от правила без состояния."""
+        if not (self.fs_ci or self.fs_win) or not items:
+            return
+        cur = self.fsn_by_parent.get(parent, {})
+        got = _names.assign(items, cur, self.plain_comp, self.fs_ci)
+        new = {}
+        for name, local in got.items():
+            if local != self.plain_comp(name) and cur.get(name) != local:
+                new[posixpath.join(parent, name)] = local
+        if new:
+            self.db.fsnames_put(new)
+            for pth, local in new.items():
+                self.fsn[pth] = local
+                self.fsn_by_parent.setdefault(parent, {})[posixpath.basename(pth)] = local
+            log.info("имена на устройстве: %d в %s различаются по регистру или недопустимы (получили суффикс)", len(new), parent)
+
     def local_path(self, p):
-        parts = [fs_name(x) for x in p.split("/") if x]
-        if any(x in (".", "..") for x in parts):
+        names = [x for x in p.split("/") if x]
+        if any(x in (".", "..") for x in names):
             raise ValueError("небезопасный путь: %r" % p)
+        if self.fsn:
+            parts, cur = [], ""
+            for x in names:
+                cur += "/" + x
+                parts.append(self.local_comp(cur))
+        else:
+            parts = [self.plain_comp(x) for x in names]
         lp = os.path.join(self.root, *parts)
         if not lp.startswith(self.root + os.sep):
             raise ValueError("путь вне зеркала: %r" % p)
@@ -602,7 +654,8 @@ class Engine:
         if os.path.lexists(lp) and policy != "keep":
             if policy == "archive":
                 day = datetime.date.today().isoformat()
-                dest = os.path.join(self.archive_root, day, *[x for x in p.split("/") if x])
+                dest = os.path.join(self.archive_root, day, *[_names.sanitize_win(x) if self.fs_win else x
+                                                              for x in p.split("/") if x])
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 if os.path.lexists(dest):
                     dest += ".%d" % int(time.time())
@@ -728,6 +781,7 @@ class Engine:
         if gone:
             changed = True
             self.remote_removed_many(gone)
+        self.assign_names(path, [(r[0].rsplit("/", 1)[-1], r[2]) for r in rows])
         self.db.put_nodes(rows)
         self.db.links_set(path, {posixpath.join(path, it["name"]): it["public_url"]
                                  for it in items if it.get("public_url") and "/" not in it["name"]})
@@ -1323,7 +1377,7 @@ class Engine:
 
     # ---------- открыть файл по двойному клику ----------
     def cache_path(self, p):
-        parts = [fs_name(x) for x in p.split("/") if x]
+        parts = [self.plain_comp(x) for x in p.split("/") if x]
         if any(x in (".", "..") for x in parts):
             raise ValueError("небезопасный путь: %r" % p)
         base = os.path.join(os.path.abspath(self.cfg["state_dir"]), "open-cache")

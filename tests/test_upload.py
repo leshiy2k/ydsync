@@ -1427,6 +1427,94 @@ class TestCaseSensitiveNames(Up):
         self.assertEqual(self.fake.files["/a/N.TXT"], b"2")
 
 
+class TestFsNames(Up):
+    """Файловая система без учёта регистра и с запретами Windows (на Linux включена принудительно)."""
+    def setUp(self):
+        super().setUp()
+        self.eng.fs_ci = self.eng.fs_win = True
+
+    def test_case_collision_gets_suffix_and_is_stable(self):
+        self.fake.put("/a/text.txt", b"lower")
+        self.fake.put("/a/TEXT.TXT", b"UPPER")
+        self.fake.put("/a/Text.Txt", b"Mixed")
+        self.cycle()
+        names = sorted(n for n in os.listdir(self.lp("/a")) if n not in ("x.txt", "y.txt"))
+        self.assertEqual(len(names), 3)
+        self.assertEqual(len({n.lower() for n in names}), 3)
+        self.assertIn("TEXT.TXT", names)                          # первый по порядку сохраняет имя
+        self.assertTrue(any(n.endswith(" (1).txt") or n.endswith(" (1).Txt") for n in names))
+        before = {p: self.eng.local_path(p) for p in ("/a/text.txt", "/a/TEXT.TXT", "/a/Text.Txt")}
+        self.assertEqual(len(set(before.values())), 3)
+        for p, lp in before.items():
+            self.assertTrue(os.path.exists(lp), lp)
+        self.cycle()
+        self.assertEqual(self.fake.uploads, [])                   # «(1)» не уходит в облако как новый файл
+        self.assertEqual({p: self.eng.local_path(p) for p in before}, before)
+        # то же после перезапуска: имена берутся из таблицы
+        self.assertEqual(self.eng.db.fsnames_all(), self.eng.fsn)
+
+    def test_edit_of_suffixed_file_uploads_to_original_name(self):
+        self.fake.put("/a/text.txt", b"lower")
+        self.fake.put("/a/TEXT.TXT", b"UPPER")
+        self.cycle()
+        lp = self.eng.local_path("/a/text.txt")
+        self.assertNotEqual(os.path.basename(lp), "text.txt")
+        with open(lp, "wb") as f:
+            f.write(b"changed!")
+        os.utime(lp, (time.time() + 5, time.time() + 5))
+        self.cycle()
+        self.assertEqual(self.fake.files["/a/text.txt"], b"changed!")
+        self.assertEqual(self.fake.files["/a/TEXT.TXT"], b"UPPER")
+        self.assertNotIn("/a/text (1).txt", self.fake.files)
+
+    def test_remote_delete_removes_only_its_file(self):
+        self.fake.put("/a/text.txt", b"lower")
+        self.fake.put("/a/TEXT.TXT", b"UPPER")
+        self.cycle()
+        gone = self.eng.local_path("/a/text.txt")
+        self.fake.delete("/a/text.txt")
+        self.cycle()
+        self.assertFalse(os.path.exists(gone))
+        self.assertTrue(os.path.exists(self.eng.local_path("/a/TEXT.TXT")))
+
+    def test_windows_invalid_names(self):
+        self.fake.put("/a/what?.txt", b"1")
+        self.fake.put("/a/CON.txt", b"2")
+        self.fake.put("/a/end.", b"3")
+        self.cycle()
+        for p, d in (("/a/what?.txt", b"1"), ("/a/CON.txt", b"2"), ("/a/end.", b"3")):
+            self.assertEqual(open(self.eng.local_path(p), "rb").read(), d)
+        self.cycle()
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_collision_in_directory_names(self):
+        self.fake.put("/a/Dir/f1.txt", b"1")
+        self.fake.put("/a/dir/f2.txt", b"2")
+        self.cycle()
+        self.assertEqual(open(self.eng.local_path("/a/Dir/f1.txt"), "rb").read(), b"1")
+        self.assertEqual(open(self.eng.local_path("/a/dir/f2.txt"), "rb").read(), b"2")
+        self.assertNotEqual(self.eng.local_path("/a/Dir"), self.eng.local_path("/a/dir"))
+
+
+class TestNamesUnit(unittest.TestCase):
+    def test_sanitize_and_assign(self):
+        from ydsync import names
+        self.assertEqual(names.sanitize_win('a<b>c:d"e|f?g*h'), "a_b_c_d_e_f_g_h")
+        self.assertEqual(names.sanitize_win("NUL"), "_NUL")
+        self.assertEqual(names.sanitize_win("com1.txt"), "_com1.txt")
+        self.assertEqual(names.sanitize_win("x. "), "x__")
+        got = names.assign([("Текст.тхт", "file"), ("ТЕкст.тхт", "file"), ("ТЕКст.тхт", "file")], {}, lambda n: n, True)
+        self.assertEqual(len(got), 3)
+        self.assertEqual(len({names.fold(v) for v in got.values()}), 3)
+        again = names.assign([("Текст.тхт", "file"), ("ТЕкст.тхт", "file"), ("ТЕКст.тхт", "file"), ("тЕКСТ.тхт", "file")],
+                             got, lambda n: n, True)
+        for k, v in got.items():
+            self.assertEqual(again[k], v)                         # назначенное не меняется
+        self.assertEqual(len({names.fold(v) for v in again.values()}), 4)
+        same = names.assign([("a", "file"), ("A", "file")], {}, lambda n: n, False)   # регистр различается: без суффиксов
+        self.assertEqual(same, {"a": "a", "A": "A"})
+
+
 class TestArchiveBrowser(Up):
     def _archive_one(self):
         self.fake.trash_delete("/a/y.txt")
