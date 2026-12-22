@@ -343,7 +343,8 @@ class Uploader:
             try:
                 if e.is_dir(follow_symlinks=False):
                     if cname not in names and not eng.sel.excluded(p) and dir_empty(e.path):
-                        self.new_dirs[p] = p                 # новая пустая папка: создать в облаке
+                        if eng.cfg.get("upload_empty_dirs"):
+                            self.new_dirs[p] = p             # новая пустая папка: создать в облаке
                         continue
                     if eng.descend(p) and (deep or cname not in names):
                         self._walk(p, rows, noup, new, mod, seen, deep)
@@ -418,7 +419,7 @@ class Uploader:
                 self._walk_new(q, e.path, noup, new, rows, sel_path)
             elif e.is_file(follow_symlinks=False):
                 self._new_file(q, e.path, noup, new, rows, sel_path or q)
-        if empty:
+        if empty and self.eng.cfg.get("upload_empty_dirs"):
             self.new_dirs[p] = sel_path or p
 
     def _new_file(self, p, lp, noup, new, rows, sel_path):

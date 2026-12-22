@@ -332,7 +332,7 @@ class DB:
         return out, truncated
 
     def unscanned_dirs(self):
-        return [r["path"] for r in self.q(
+        return [r["path"] for r in self.qr(
             "SELECT n.path FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
             "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")]
 
@@ -341,8 +341,8 @@ class DB:
                        "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0")[0]["c"]
 
     def has_unscanned(self) -> bool:
-        return bool(self.q("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
-                           "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0 LIMIT 1"))
+        return bool(self.qr("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
+                            "WHERE n.type='dir' AND COALESCE(d.scanned,0)=0 LIMIT 1"))
 
     def files_in_subtree(self, p: str):
         lo, hi = sub_range(p)

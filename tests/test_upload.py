@@ -418,6 +418,21 @@ class TestEmptyDirs(Up):
 
 
 class TestEmptyNewDir(Up):
+    def setUp(self):
+        super().setUp()
+        self.cfg["upload_empty_dirs"] = True
+
+    def test_empty_dirs_not_created_by_default(self):
+        self.cfg["upload_empty_dirs"] = False
+        os.makedirs(self.lp("/a/newdir/inner"))
+        self.fake.mkdir("/soft")
+        os.makedirs(self.lp("/soft/ydsync"))
+        self.write("/a/withfile/f.txt", b"f")
+        self.eng.up.run()
+        self.assertNotIn("/a/newdir/inner", self.fake.dirs)
+        self.assertNotIn("/soft/ydsync", self.fake.dirs)
+        self.assertEqual(self.fake.files["/a/withfile/f.txt"], b"f")   # папка с файлом создаётся как обычно
+
     def test_empty_dir_created_in_cloud(self):
         os.makedirs(self.lp("/a/newdir/inner"))
         self.eng.up.run()
