@@ -674,3 +674,20 @@ class TestDiskInfo(TestWeb):
         for it in d["items"]:
             self.assertGreater(it["total"], 0)
             self.assertLessEqual(it["free"], it["total"])
+
+
+class TestUpdateApi(TestWeb):
+    def test_status_and_endpoint_have_update_state(self):
+        st = self.get("/api/status")["update"]
+        self.assertIn("available", st)
+        self.assertEqual(st["current"], __import__("ydsync").__version__)
+        self.assertEqual(self.get("/api/update")["current"], st["current"])
+
+    def test_install_refused_without_new_version(self):
+        r = None
+        try:
+            r = self.post("/api/update/install", {})
+        except Exception as e:                    # 400: новой версии нет
+            self.assertIn("400", str(e))
+        if r is not None:
+            self.assertFalse(r.get("ok"))

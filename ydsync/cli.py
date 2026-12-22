@@ -199,7 +199,8 @@ def main(argv=None):
         if cfg["web_enabled"]:
             from . import web
             try:
-                web.start(cfg, eng, db, eng.sel, eng.api)
+                _srv, _app = web.start(cfg, eng, db, eng.sel, eng.api)
+                _app.upd.start()                      # проверка обновлений раз в сутки
             except OSError as e:
                 logging.getLogger("ydsync").error("веб-интерфейс не запущен (%s:%s): %s",
                                                   cfg["web_host"], cfg["web_port"], e)

@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
+from .updater import Updater
 from . import config as cfgmod
 from . import mover
 from .auth import AuthError
@@ -109,6 +110,7 @@ class App:
         self.auth_state = {"state": "idle"}
         self._who = (0.0, "", None)
         self.restart_fn = lambda: os._exit(3)      # демон поднимет systemd / docker restart policy
+        self.upd = Updater(cfg, db, restart=lambda: self.restart_fn())
         self.config_path = cfg.get("_path") or cfgmod.default_config_path()
 
     # ---------- содержимое папки ----------
@@ -926,7 +928,7 @@ class App:
             "scan_dirs": sorted(eng.scan_cur.values())[:6], "dirs_done": eng.dirs_done,
             "totals": self._live_totals(), "rules": len(self.sel.rules), "pins": len(eng.pins),
             "session_files": eng.files_done, "session_bytes": eng.bytes_done,
-            "disk": self._disk_info(),
+            "disk": self._disk_info(), "update": self.upd.view(),
             "move": eng.move_state, "no_login": self.api.store.info()["source"] == "none",
         }
 
@@ -1082,6 +1084,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.threads())
                 if u.path == "/api/failed":
                     return self._send(200, app.failed_list())
+                if u.path == "/api/update":
+                    return self._send(200, app.upd.view())
                 if u.path == "/api/status":
                     return self._send(200, app.status())
                 if u.path == "/api/settings":
@@ -1176,6 +1180,11 @@ def make_handler(app, user, password):
                 elif path == "/api/auth/logout":
                     app.api.store.logout()
                     app._who = (0.0, "", None)
+                elif path == "/api/update/check":
+                    return self._send(200, app.upd.check())
+                elif path == "/api/update/install":
+                    ok, msg = app.upd.install()
+                    return self._send(200 if ok else 400, {"ok": ok, "msg": msg})
                 elif path == "/api/restart":
                     self._send(200, {"ok": True})
                     log.warning("веб: перезапуск по запросу")

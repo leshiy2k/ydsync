@@ -276,6 +276,14 @@ async function waitRestart(where) {
 }
 
 // ---------- статус ----------
+$("ver").style.cursor = "pointer"; $("ver").title = "Проверить обновления";
+$("ver").addEventListener("click", async () => {
+  try {
+    const v = await api("/api/update/check", {});
+    alert(v.error ? "Не удалось проверить: " + v.error : v.available ? "Вышла версия " + v.latest + " (у вас " + v.current + ")" : "Установлена последняя версия (" + v.current + ")");
+  } catch (x) { alert("Не удалось проверить: " + (x.message || x)); }
+  refreshStatus();
+});
 async function refreshStatus() {
   let s;
   try { s = await api("/api/status"); } catch (e) { if (!window.restarting) $("phase").textContent = "нет связи с демоном"; return; }
@@ -329,6 +337,25 @@ async function refreshStatus() {
       try { await api("/api/restart", {}); } catch (x) {}
       waitRestart($("phase"));
     }}})));
+  const up = s.update;
+  if (up && (up.available || up.busy || up.msg)) {
+    const bn = h("div", {class: "banner"});
+    if (up.busy) bn.append("Обновление: " + up.busy + "…");
+    else {
+      bn.append(up.available ? "Вышла версия " + up.latest + " (у вас " + up.current + "). " : "");
+      if (up.msg) bn.append(up.msg + ". ");
+      if (up.cmd) { const c = h("code", {text: up.cmd}); bn.append(c, " "); }
+      if (up.available && up.can_install) bn.append(h("button", {class: "pri", text: "Обновить", on: {click: async () => {
+        if (!confirm("Обновить ydsync до " + up.latest + "? Демон перезапустится.")) return;
+        try { await api("/api/update/install", {}); } catch (x) { alert(x.message || x); }
+        window.updWait = true; refreshStatus();
+      }}}), " ");
+      else if (up.available && up.kind === "docker") bn.append("Чтобы обновлять отсюда, укажи вебхук Portainer в настройках. ");
+      else if (up.available && up.dl_url) bn.append(h("a", {href: up.dl_url, text: "Скачать", target: "_blank"}), " ");
+      if (up.available) bn.append(h("a", {href: up.url, text: "Что нового", target: "_blank", rel: "noopener"}));
+    }
+    b.append(bn);
+  }
   const u = s.upload || {};
   if (u.blocked_upload) b.append(h("div", {class: "banner"},
     "К выгрузке в облако " + u.blocked_upload + " файлов — больше лимита безопасности (max_upload). ",

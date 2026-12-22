@@ -1,0 +1,224 @@
+"""Проверка и установка обновлений.
+
+Раз в сутки (и по кнопке) читает последний выпуск на GitHub. Установка зависит от того, как поставлен ydsync:
+- Windows (установщик): скачивает ydsync-<версия>-windows-setup.exe и запускает его тихо, он сам заменяет файлы и перезапускает демон;
+- Linux (deb, rpm): скачивает пакет и ставит через pkexec (запрос пароля администратора в графическом сеансе);
+  не вышло — показывает команду для терминала;
+- Docker: вызывает вебхук стека в Portainer (контейнер сам себя заменить не может);
+- macOS: даёт ссылку на образ .dmg.
+"""
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+from . import __version__
+
+log = logging.getLogger("ydsync")
+REPO = "leshiy2k/ydsync"
+API = "https://api.github.com/repos/%s/releases/latest" % REPO
+PAGE = "https://github.com/%s/releases" % REPO
+DAY = 24 * 3600
+
+
+def parse_version(v):
+    m = re.match(r"^v?(\d+(?:\.\d+)*)", str(v or "").strip())
+    return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+
+
+def is_newer(latest, current):
+    a, b = parse_version(latest), parse_version(current)
+    return bool(a) and bool(b) and a > b
+
+
+def install_kind():
+    """docker | windows | macos | deb | rpm | other"""
+    if os.path.exists("/.dockerenv"):
+        return "docker"
+    if os.name == "nt":
+        return "windows" if getattr(sys, "frozen", False) else "other"
+    if sys.platform == "darwin":
+        return "macos"
+    if os.path.isdir("/usr/lib/ydsync/ydsync") and os.path.abspath(__file__).startswith("/usr/lib/ydsync/"):   # поставлен пакетом
+        if shutil.which("dpkg"):
+            return "deb"
+        if shutil.which("rpm"):
+            return "rpm"
+    return "other"
+
+
+def pick_asset(assets, kind):
+    pat = {"windows": r"-windows-setup\.exe$", "macos": r"-macos\.dmg$", "deb": r"\.deb$", "rpm": r"\.rpm$"}.get(kind)
+    if not pat:
+        return None
+    for a in assets or []:
+        if re.search(pat, a.get("name", "")):
+            return a
+    return None
+
+
+def _get(url, timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": "ydsync/" + __version__, "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+class Updater:
+    def __init__(self, cfg, db, restart=None):
+        self.cfg, self.db = cfg, db
+        self.restart = restart or (lambda: os._exit(3))
+        self.lock = threading.Lock()
+        self.state = {"latest": "", "url": PAGE, "notes": "", "checked": 0.0, "error": "", "asset": None}
+        self.busy = ""          # что делаем сейчас (для интерфейса)
+        self.msg = ""           # последнее сообщение об установке
+        self.cmd = ""           # команда для ручной установки, если автоматически не вышло
+        try:
+            raw = self.db.meta_get("update_state")
+            if raw:
+                self.state.update(json.loads(raw))
+        except Exception:
+            pass
+        self._stop = threading.Event()
+
+    # ---------- проверка ----------
+    def check(self):
+        try:
+            with _get(API) as r:
+                j = json.loads(r.read().decode("utf-8"))
+            tag = j.get("tag_name", "")
+            asset = pick_asset(j.get("assets"), install_kind())
+            st = {"latest": tag.lstrip("v"), "url": j.get("html_url") or PAGE, "notes": (j.get("body") or "")[:1500],
+                  "checked": time.time(), "error": "",
+                  "asset": {k: asset.get(k) for k in ("name", "browser_download_url", "size", "digest")} if asset else None}
+        except Exception as e:
+            st = dict(self.state, checked=time.time(), error=str(e)[:200])
+            log.warning("проверка обновлений: %s", e)
+        with self.lock:
+            self.state.update(st)
+        try:
+            self.db.meta_set("update_state", json.dumps(self.state))
+        except Exception:
+            pass
+        return self.view()
+
+    def view(self):
+        with self.lock:
+            s = dict(self.state)
+        kind = install_kind()
+        newer = is_newer(s.get("latest"), __version__)
+        can = newer and (kind in ("windows", "deb", "rpm") and bool(s.get("asset")) or
+                         kind == "docker" and bool(self.cfg.get("update_webhook")))
+        return {"available": newer, "latest": s.get("latest", ""), "current": __version__, "kind": kind, "url": s.get("url", PAGE),
+                "notes": s.get("notes", ""), "checked": s.get("checked", 0), "error": s.get("error", ""),
+                "can_install": bool(can), "asset": (s.get("asset") or {}).get("name"),
+                "dl_url": (s.get("asset") or {}).get("browser_download_url") if kind == "macos" else "",
+                "busy": self.busy, "msg": self.msg, "cmd": self.cmd,
+                "webhook_set": bool(self.cfg.get("update_webhook"))}
+
+    def loop(self):
+        """Фоновый поток: первая проверка через минуту после запуска, дальше раз в сутки."""
+        if self._stop.wait(60):
+            return
+        while not self._stop.is_set():
+            if self.cfg.get("update_check", True) and time.time() - float(self.state.get("checked") or 0) > DAY - 600:
+                self.check()
+            if self._stop.wait(3600):
+                return
+
+    def start(self):
+        threading.Thread(target=self.loop, daemon=True, name="updater").start()
+
+    def stop(self):
+        self._stop.set()
+
+    # ---------- установка ----------
+    def install(self):
+        """Запускает установку в фоне. Возвращает (ok, сообщение)."""
+        if self.busy:
+            return False, "уже идёт: " + self.busy
+        v = self.view()
+        if not v["available"]:
+            return False, "новой версии нет"
+        if not v["can_install"]:
+            return False, "на этой установке автоматическое обновление недоступно"
+        self.msg = self.cmd = ""
+        threading.Thread(target=self._install, args=(v["kind"],), daemon=True, name="update-install").start()
+        return True, "обновление запущено"
+
+    def _download(self, asset):
+        d = tempfile.mkdtemp(prefix="ydsync-update-")
+        dest = os.path.join(d, re.sub(r"[^\w.\-]", "_", asset["name"]))
+        h = hashlib.sha256()
+        total = int(asset.get("size") or 0)
+        done = 0
+        with _get(asset["browser_download_url"], timeout=60) as r, open(dest, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                self.busy = "скачиваю %s: %d%%" % (asset["name"], done * 100 // total) if total else "скачиваю " + asset["name"]
+        dig = str(asset.get("digest") or "")
+        if dig.startswith("sha256:") and dig[7:].lower() != h.hexdigest():
+            os.remove(dest)
+            raise RuntimeError("контрольная сумма не совпала")
+        if total and done != total:
+            raise RuntimeError("скачано %d из %d байт" % (done, total))
+        return dest
+
+    def _install(self, kind):
+        try:
+            if kind == "docker":
+                self.busy = "вызываю вебхук Portainer"
+                req = urllib.request.Request(str(self.cfg["update_webhook"]), data=b"", method="POST",
+                                             headers={"User-Agent": "ydsync/" + __version__})
+                urllib.request.urlopen(req, timeout=60).read()
+                self.msg = "Portainer получил запрос: обновит образ и пересоздаст контейнер (1–2 минуты), страница перезагрузится сама"
+                return
+            with self.lock:
+                asset = dict(self.state["asset"])
+            path = self._download(asset)
+            if kind == "windows":
+                self.busy = "запускаю установщик"
+                args = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS"]
+                flags = 0x00000008 | 0x00000200            # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                try:
+                    subprocess.Popen(args, creationflags=flags | 0x01000000, close_fds=True)   # + CREATE_BREAKAWAY_FROM_JOB
+                except OSError:
+                    subprocess.Popen(args, creationflags=flags, close_fds=True)
+                self.msg = "установщик запущен; ydsync перезапустится сам"
+                return
+            if kind == "deb":
+                cmd, manual = ["pkexec", "dpkg", "-i", path], "sudo apt install %s" % path
+            else:
+                cmd, manual = ["pkexec", "rpm", "-U", "--replacepkgs", path], "sudo dnf install %s" % path
+            self.busy = "устанавливаю пакет (появится запрос пароля администратора)"
+            if not shutil.which("pkexec"):
+                self.cmd = manual
+                self.msg = "нет pkexec: пакет скачан, поставь в терминале"
+                return
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                self.cmd = manual
+                self.msg = "не удалось поставить из программы (%s): поставь в терминале" % (
+                    (r.stderr or r.stdout or "код %d" % r.returncode).strip().splitlines()[-1][:120] if (r.stderr or r.stdout) else "код %d" % r.returncode)
+                return
+            self.msg = "пакет установлен, перезапускаюсь"
+            self.busy = "перезапуск"
+            time.sleep(1.5)
+            self.restart()
+        except Exception as e:
+            log.warning("обновление: %s", e)
+            self.msg = "ошибка: %s" % str(e)[:200]
+        finally:
+            if self.busy and self.busy != "перезапуск":
+                self.busy = ""
