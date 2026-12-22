@@ -114,3 +114,38 @@ class TestUpdater(unittest.TestCase):
         self.assertTrue(u.cmd.startswith("sudo apt install "))
         self.assertIn("поставь в терминале", u.msg)
         self.assertEqual(u.busy, "")
+
+
+class TestPortainerApi(unittest.TestCase):
+    def test_redeploy_through_api(self):
+        u = U.Updater({"update_portainer_url": "https://nas:9443/", "update_portainer_token": "tok",
+                       "update_portainer_stack": "ydsync"}, FakeDb(), restart=lambda: None)
+        u.state.update(latest="9.9.9")
+        calls = []
+
+        def fake(req, timeout=0, context=None):
+            calls.append((req.method, req.full_url, req.headers.get("X-api-key"), req.data))
+            if req.full_url.endswith("/api/stacks"):
+                return Resp(json.dumps([{"Id": 7, "Name": "other", "EndpointId": 1},
+                                        {"Id": 5, "Name": "ydsync", "EndpointId": 2, "Env": [{"name": "TZ", "value": "UTC-5"}]}]).encode())
+            if req.full_url.endswith("/api/stacks/5/file"):
+                return Resp(json.dumps({"StackFileContent": "services: {}"}).encode())
+            raise ConnectionResetError("контейнер заменён")
+        with mock.patch.object(U, "install_kind", lambda: "docker"), mock.patch.object(U.urllib.request, "urlopen", fake):
+            self.assertTrue(u.view()["can_install"])
+            u._install("docker")
+        put = calls[-1]
+        self.assertEqual((put[0], put[1]), ("PUT", "https://nas:9443/api/stacks/5?endpointId=2"))
+        self.assertEqual(put[2], "tok")
+        body = json.loads(put[3])
+        self.assertTrue(body["pullImage"])
+        self.assertEqual(body["stackFileContent"], "services: {}")
+        self.assertEqual(body["env"], [{"name": "TZ", "value": "UTC-5"}])
+        self.assertIn("Portainer", u.msg)
+
+    def test_missing_stack_reports_error(self):
+        u = U.Updater({"update_portainer_url": "http://nas:9000", "update_portainer_token": "t"}, FakeDb())
+        with mock.patch.object(U.urllib.request, "urlopen", lambda req, timeout=0, context=None: Resp(b"[]")):
+            u._install("docker")
+        self.assertIn("нет стека", u.msg)
+        self.assertEqual(u.busy, "")

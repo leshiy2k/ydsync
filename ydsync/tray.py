@@ -960,7 +960,7 @@ class Main(QtWidgets.QWidget):
                                               "демон перезапустится сам.")
             return
         link = u.get("dl_url") or u.get("url")
-        why = ("В настройках не указан вебхук Portainer (update_webhook)." if u.get("kind") == "docker"
+        why = ("В настройках не указан доступ к Portainer (адрес и токен)." if u.get("kind") == "docker"
                else "На этой установке автоматическое обновление недоступно.")
         if QtWidgets.QMessageBox.question(self, "ydsync", "%s\n%s\nОткрыть страницу выпуска?" % (head, why)) \
                 == QtWidgets.QMessageBox.Yes and link:

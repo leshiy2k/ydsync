@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from . import __version__
@@ -114,13 +115,55 @@ class Updater:
         kind = install_kind()
         newer = is_newer(s.get("latest"), __version__)
         can = newer and (kind in ("windows", "deb", "rpm") and bool(s.get("asset")) or
-                         kind == "docker" and bool(self.cfg.get("update_webhook")))
+                         kind == "docker" and bool(self.cfg.get("update_webhook") or self._portainer_ok()))
         return {"available": newer, "latest": s.get("latest", ""), "current": __version__, "kind": kind, "url": s.get("url", PAGE),
                 "notes": s.get("notes", ""), "checked": s.get("checked", 0), "error": s.get("error", ""),
                 "can_install": bool(can), "asset": (s.get("asset") or {}).get("name"),
                 "dl_url": (s.get("asset") or {}).get("browser_download_url") if kind == "macos" else "",
                 "busy": self.busy, "msg": self.msg, "cmd": self.cmd,
-                "webhook_set": bool(self.cfg.get("update_webhook"))}
+                "webhook_set": bool(self.cfg.get("update_webhook") or self._portainer_ok())}
+
+    def _portainer_ok(self):
+        return bool(self.cfg.get("update_portainer_url") and self.cfg.get("update_portainer_token"))
+
+    def _portainer_update(self):
+        """Portainer CE: через его API пересоздаём стек с подтягиванием образа (вебхуки стеков есть только в Business)."""
+        import ssl
+        base = str(self.cfg["update_portainer_url"]).rstrip("/")
+        hdr = {"X-API-Key": str(self.cfg["update_portainer_token"]), "User-Agent": "ydsync/" + __version__}
+        ctx = None
+        if self.cfg.get("update_portainer_insecure", True) and base.startswith("https"):
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+
+        def call(path, data=None, method="GET", timeout=30):
+            h = dict(hdr)
+            body = None
+            if data is not None:
+                body = json.dumps(data).encode("utf-8")
+                h["Content-Type"] = "application/json"
+            req = urllib.request.Request(base + path, data=body, method=method, headers=h)
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+                return json.loads(r.read().decode("utf-8") or "null")
+
+        name = str(self.cfg.get("update_portainer_stack") or "ydsync")
+        st = next((x for x in call("/api/stacks") or [] if x.get("Name") == name), None)
+        if not st:
+            raise RuntimeError("в Portainer нет стека «%s»" % name)
+        sid, eid = st["Id"], st["EndpointId"]
+        content = call("/api/stacks/%d/file" % sid).get("StackFileContent")
+        if not content:
+            raise RuntimeError("не удалось прочитать файл стека")
+        body = {"stackFileContent": content, "env": st.get("Env") or [], "prune": False, "pullImage": True}
+        self.busy = "Portainer пересоздаёт стек"
+        try:
+            call("/api/stacks/%d?endpointId=%d" % (sid, eid), body, "PUT", timeout=20)
+        except (TimeoutError, ConnectionError, OSError) as e:
+            # контейнер с ydsync заменяется посреди запроса: обрыв связи здесь ожидаем
+            if isinstance(e, urllib.error.HTTPError):
+                raise
+            log.info("Portainer: связь оборвалась при пересоздании стека (%s), это нормально", e)
 
     def loop(self):
         """Фоновый поток: первая проверка через минуту после запуска, дальше раз в сутки."""
@@ -177,6 +220,11 @@ class Updater:
 
     def _install(self, kind):
         try:
+            if kind == "docker" and not self.cfg.get("update_webhook"):
+                self.busy = "обращаюсь к Portainer"
+                self._portainer_update()
+                self.msg = "Portainer получил запрос: подтянет образ и пересоздаст контейнер (1–2 минуты), страница перезагрузится сама"
+                return
             if kind == "docker":
                 self.busy = "вызываю вебхук Portainer"
                 req = urllib.request.Request(str(self.cfg["update_webhook"]), data=b"", method="POST",

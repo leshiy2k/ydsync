@@ -76,7 +76,11 @@ DEFAULTS = {
     "upload_enabled": False,
     "upload_empty_dirs": False,
     "update_check": True,             # раз в сутки смотреть, не вышла ли новая версия
-    "update_webhook": "",             # Docker: адрес вебхука стека в Portainer для кнопки «Обновить»
+    "update_webhook": "",             # Docker: адрес вебхука стека в Portainer (Business Edition) для кнопки «Обновить»
+    "update_portainer_url": "",       # Docker, Portainer CE: адрес Portainer (https://nas:9443), токен доступа и имя стека
+    "update_portainer_token": "",
+    "update_portainer_stack": "ydsync",
+    "update_portainer_insecure": True,  # не проверять сертификат Portainer (у него обычно самоподписанный)
     "fs_names": "auto",               # имена на устройстве: auto (Windows/macOS: без учёта регистра), on, off
     "upload_instant": True,           # следить за зеркалом через inotify и выгружать почти сразу
     "trash_poll_minutes": 60,         # как часто читать корзину Диска, чтобы заметить удаления в облаке (0 = выкл)
@@ -177,8 +181,15 @@ EDITABLE = [
     ("fail_retry_hours", "int:1:720", "Повтор неудавшихся файлов раз в, ч", False, ""),
     ("update_check", "bool", "Проверять обновления раз в сутки", False,
      "Смотрит последний выпуск на GitHub; без установки без твоего нажатия."),
-    ("update_webhook", "str", "Docker: адрес вебхука Portainer для обновления", False,
-     "Portainer → Stacks → ydsync → включить Service webhook → скопировать URL. Кнопка «Обновить» вызовет его, Portainer подтянет новый образ и пересоздаст контейнер."),
+    ("update_webhook", "str", "Docker: вебхук стека Portainer (Business) для обновления", False,
+     "Только Portainer Business: Stacks → ydsync → Editor → Create a stack webhook. Для Community вместо этого заполни три поля ниже."),
+    ("update_portainer_url", "str", "Docker: адрес Portainer для обновления", False,
+     "Например https://адрес-NAS:9443. Кнопка «Обновить» через API Portainer пересоздаёт стек с подтягиванием свежего образа."),
+    ("update_portainer_token", "secret", "Docker: токен доступа Portainer (пусто: не менять)", False,
+     "Portainer → My account → Access tokens → Add access token. Токен хранится в config.toml."),
+    ("update_portainer_stack", "str", "Docker: имя стека в Portainer", False, "По умолчанию ydsync."),
+    ("update_portainer_insecure", "bool", "Docker: не проверять сертификат Portainer", False,
+     "У Portainer обычно самоподписанный сертификат. Снять галку, если у него настоящий."),
     ("adopt_fast", "bool", "Принимать существующие файлы по размеру и времени (без чтения)", False,
      "Для папок, уже скачанных другой программой. Если время не совпало, файл всё равно сверяется по md5."),
     ("adopt_local", "bool", "Принимать файлы на устройстве, совпадающие с облаком (даже при выключенной выгрузке)", False,

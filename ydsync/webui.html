@@ -351,7 +351,7 @@ async function refreshStatus() {
         try { await api("/api/update/install", {}); } catch (x) { alert(x.message || x); }
         window.updWait = true; refreshStatus();
       }}}), " ");
-      else if (up.available && up.kind === "docker") bn.append("Чтобы обновлять отсюда, укажи вебхук Portainer в настройках. ");
+      else if (up.available && up.kind === "docker") bn.append("Чтобы обновлять отсюда, укажи в настройках адрес Portainer и токен доступа. ");
       else if (up.available && up.dl_url) bn.append(h("a", {href: up.dl_url, text: "Скачать", target: "_blank"}), " ");
       if (up.available) bn.append(h("a", {href: up.url, text: "Что нового", target: "_blank", rel: "noopener"}));
     }
