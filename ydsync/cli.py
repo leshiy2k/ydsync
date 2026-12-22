@@ -132,8 +132,8 @@ def main(argv=None):
                     help="app: задать ClientID и пароль приложения; login: войти; status; logout; refresh: проверить обновление токена")
     sub.add_parser("rules", help="показать правила выбора и закрепления")
     pz = sub.add_parser("autostart", help="автозапуск демона при входе (Linux: служба пользователя, Windows: Планировщик, macOS: LaunchAgent)")
-    pz.add_argument("action", choices=["on", "off", "status", "service-config"],
-                    help="on/off/status; service-config (Windows): напечатать настройки службы для WinSW (работа без входа пользователя)")
+    pz.add_argument("action", choices=["on", "off", "status", "tray-on", "tray-off", "service-config"],
+                    help="on/off/status (в Windows и macOS вместе со значком в трее); tray-on/tray-off только значок; service-config (Windows): напечатать настройки службы для WinSW (работа без входа пользователя)")
     for name, text in (("include", "синхронизировать папку или файл"),
                        ("exclude", "исключить папку или файл"),
                        ("forget", "убрать правило для пути"),

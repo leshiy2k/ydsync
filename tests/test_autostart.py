@@ -71,3 +71,36 @@ class TestWindowsTask(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTrayAutostart(unittest.TestCase):
+    def test_tray_command_and_plist(self):
+        from ydsync import autostart
+        cmd = autostart.tray_command()
+        self.assertEqual(cmd[-3:], ["-m", "ydsync.tray", "--minimized"])
+        self.assertEqual(cmd[0], autostart.daemon_command()[0])
+
+    def test_mac_tray_plist_roundtrip(self):
+        import plistlib
+        import tempfile
+        from unittest import mock
+        from ydsync import autostart
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(autostart, "_mac_tray_path", lambda: os.path.join(d, "t.plist")):
+            ok, _ = autostart._mac_tray(True)
+            self.assertTrue(ok)
+            j = plistlib.load(open(os.path.join(d, "t.plist"), "rb"))
+            self.assertEqual(j["Label"], autostart.TRAY_LABEL)
+            self.assertTrue(j["RunAtLoad"])
+            autostart._mac_tray(False)
+            self.assertFalse(os.path.exists(os.path.join(d, "t.plist")))
+
+    def test_restart_falls_back_to_spawn(self):
+        from unittest import mock
+        from ydsync import autostart
+        with mock.patch.object(autostart, "_run", return_value=(1, "нет")), \
+                mock.patch.object(autostart, "_spawn_detached", return_value=(True, "ok")) as sp:
+            if os.name == "nt" or sys.platform == "darwin":
+                self.assertEqual(autostart.daemon_start(), (True, "ok"))
+                sp.assert_called()
+            else:
+                self.assertEqual(autostart.daemon_restart(), (False, "нет"))

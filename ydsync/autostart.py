@@ -209,10 +209,102 @@ def _lin(action):
     return rc1 == 0, "автозапуск: %s, работает: %s" % (o1, o2)
 
 
+# ---------- значок в трее при входе (Windows, macOS; на Linux его ставит пакет) ----------
+RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+TRAY_LABEL = LABEL + ".tray"
+
+
+def tray_command():
+    cmd = daemon_command()
+    return cmd[:-2] + ["-m", "ydsync.tray", "--minimized"]
+
+
+def _win_tray(on):
+    if on:
+        value = " ".join(_quote_win(a) for a in tray_command())
+        rc, out = _run(["reg", "add", RUN_KEY, "/v", "ydsync-tray", "/t", "REG_SZ", "/d", value, "/f"])
+    else:
+        rc, out = _run(["reg", "delete", RUN_KEY, "/v", "ydsync-tray", "/f"])
+        rc = 0
+    return rc == 0, out
+
+
+def _mac_tray_path():
+    return os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", TRAY_LABEL + ".plist")
+
+
+def _mac_tray(on):
+    path = _mac_tray_path()
+    if on:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(plistlib.dumps({"Label": TRAY_LABEL, "ProgramArguments": tray_command(), "RunAtLoad": True,
+                                    "ProcessType": "Interactive"}))
+        return True, "значок в трее будет запускаться при входе"
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return True, "автозапуск значка выключен"
+
+
+def tray(on):
+    if os.name == "nt":
+        return _win_tray(on)
+    if sys.platform == "darwin":
+        return _mac_tray(on)
+    return True, "на Linux значок в трее запускается файлом автозапуска из пакета"
+
+
 def run(action):
     """Возвращает (успех, сообщение)."""
+    if action in ("tray-on", "tray-off"):
+        return tray(action == "tray-on")
     if os.name == "nt":
-        return {"on": _win_on, "off": _win_off, "status": _win_status}[action]()
+        ok, msg = {"on": _win_on, "off": _win_off, "status": _win_status}[action]()
+    elif sys.platform == "darwin":
+        ok, msg = {"on": _mac_on, "off": _mac_off, "status": _mac_status}[action]()
+    else:
+        return _lin(action)
+    if action in ("on", "off") and ok:
+        tray(action == "on")
+    return ok, msg
+
+
+# ---------- запуск и перезапуск демона из трея ----------
+def _spawn_detached():
+    """Демон не установлен как задание/служба: запускаем отдельным процессом, который переживёт трей."""
+    kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}
+    if os.name == "nt":
+        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+    else:
+        kw["start_new_session"] = True
+    try:
+        subprocess.Popen(daemon_command(), **kw)
+        return True, "демон запущен отдельным процессом"
+    except OSError as e:
+        return False, str(e)
+
+
+def daemon_start():
+    """Запустить демон на этом компьютере (если он не работает). Возвращает (успех, сообщение)."""
+    if os.name == "nt":
+        rc, out = _run(["schtasks", "/Run", "/TN", TASK_NAME])
+        return (True, out) if rc == 0 else _spawn_detached()
     if sys.platform == "darwin":
-        return {"on": _mac_on, "off": _mac_off, "status": _mac_status}[action]()
-    return _lin(action)
+        rc, out = _run(["launchctl", "kickstart", "gui/%d/%s" % (os.getuid(), LABEL)])
+        return (True, out) if rc == 0 else _spawn_detached()
+    rc, out = _run(["systemctl", "--user", "start", "ydsync.service"])
+    return rc == 0, out
+
+
+def daemon_restart():
+    """Перезапустить демон на этом компьютере. Возвращает (успех, сообщение); при неудаче вызывающий просит демон выйти сам."""
+    if os.name == "nt":
+        _run(["schtasks", "/End", "/TN", TASK_NAME])
+        return daemon_start()
+    if sys.platform == "darwin":
+        rc, out = _run(["launchctl", "kickstart", "-k", "gui/%d/%s" % (os.getuid(), LABEL)])
+        return rc == 0, out
+    rc, out = _run(["systemctl", "--user", "restart", "ydsync.service"])
+    return rc == 0, out

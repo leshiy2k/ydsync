@@ -1,10 +1,11 @@
-"""Приложение ydsync для рабочего стола Linux: значок в трее, окно со статусом, кнопка «Настройки».
+"""Приложение ydsync для рабочего стола (Linux, Windows, macOS): значок в трее, окно со статусом, кнопка «Настройки».
 
 Это клиент веб-API демона: работает и с демоном на этой же машине, и с демоном на NAS
 (адрес задаётся в «Настройки → Подключение»). Нужен PyQt5 (Ubuntu: python3-pyqt5).
-Запуск: ydsync-tray
+Запуск: ydsync-tray (Windows и macOS: python -m ydsync.tray)
 """
 import base64
+import getpass
 import json
 import os
 import shutil
@@ -23,7 +24,16 @@ except ImportError:
                      "RedOS: sudo dnf install python3-qt5 (имя пакета проверь через dnf search qt5).\n")
     raise SystemExit(2)
 
-CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "ydsync", "tray.json")
+def app_dir():
+    """Папка настроек трея: ~/.config/ydsync, %APPDATA%\\ydsync, ~/Library/Application Support/ydsync."""
+    if os.name == "nt":
+        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ydsync")
+    if sys.platform == "darwin":
+        return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "ydsync")
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "ydsync")
+
+
+CONF = os.path.join(app_dir(), "tray.json")
 DISK_URL = "https://disk.yandex.ru/client/disk"
 # snap-chromium (Ubuntu) не может работать с профилем в ~/.config и сразу закрывается, поэтому он последний
 CHROMIUM_LIKE = ("google-chrome", "google-chrome-stable", "yandex-browser", "yandex-browser-stable",
@@ -41,19 +51,46 @@ def _is_snap(exe):
         return False
 
 
+def _browser_candidates():
+    """Chromium-подобные браузеры для окна --app: (путь, снап ли)."""
+    out = []
+    if os.name == "nt":
+        env = os.environ
+        roots = [env.get(k) for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if env.get(k)]
+        rel = ("Google\\Chrome\\Application\\chrome.exe", "Yandex\\YandexBrowser\\Application\\browser.exe",
+               "Microsoft\\Edge\\Application\\msedge.exe", "BraveSoftware\\Brave-Browser\\Application\\brave.exe")
+        for r in rel:                                   # порядок: по браузеру, потом по папкам
+            for root in roots:
+                out.append(os.path.join(root, r))
+    elif sys.platform == "darwin":
+        for app, exe in (("Google Chrome", "Google Chrome"), ("Yandex", "Yandex"), ("Microsoft Edge", "Microsoft Edge"),
+                         ("Brave Browser", "Brave Browser"), ("Chromium", "Chromium")):
+            out.append("/Applications/%s.app/Contents/MacOS/%s" % (app, exe))
+            out.append(os.path.expanduser("~/Applications/%s.app/Contents/MacOS/%s" % (app, exe)))
+    else:
+        for name in CHROMIUM_LIKE:
+            exe = shutil.which(name)
+            if exe and not _is_snap(exe):
+                out.append(exe)
+    return [e for e in out if os.path.isfile(e)]
+
+
 def open_app_window(url):
     """Веб-интерфейс в отдельном окне без вкладок и адресной строки (chromium --app).
     Нет такого браузера (например, только Firefox) — открываем обычной вкладкой."""
-    for name in CHROMIUM_LIKE:
-        exe = shutil.which(name)
-        if not exe or _is_snap(exe):
-            continue
-        prof = os.path.join(os.path.expanduser("~"), ".config", "ydsync", "app-profile")
+    for exe in _browser_candidates():
+        prof = os.path.join(app_dir(), "app-profile")
         try:
             os.makedirs(prof, exist_ok=True)
-            p = subprocess.Popen([exe, "--app=" + url, "--user-data-dir=" + prof, "--no-first-run",
-                                  "--no-default-browser-check", "--class=ydsync"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            args = [exe, "--app=" + url, "--user-data-dir=" + prof, "--no-first-run", "--no-default-browser-check"]
+            kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            if os.name == "nt":
+                kw["creationflags"] = 0x00000200          # CREATE_NEW_PROCESS_GROUP
+            else:
+                kw["start_new_session"] = True
+                if sys.platform.startswith("linux"):
+                    args.append("--class=ydsync")
+            p = subprocess.Popen(args, **kw)
             try:
                 if p.wait(timeout=1.5) != 0:          # закрылся сразу с ошибкой — пробуем следующий
                     continue
@@ -884,14 +921,10 @@ class Main(QtWidgets.QWidget):
         err = ""
         done = False
         if self.client.is_local():
-            try:
-                r = subprocess.run(["systemctl", "--user", "restart", "ydsync.service"], timeout=30,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-                done = r.returncode == 0
-                if not done:
-                    err = r.stderr.decode("utf-8", "replace").strip()
-            except (OSError, subprocess.SubprocessError) as e:
-                err = str(e)
+            from . import autostart
+            done, msg = autostart.daemon_restart()
+            if not done:
+                err = msg
         if not done:
             try:
                 self.client.call("/api/restart", {})
@@ -967,7 +1000,7 @@ class Main(QtWidgets.QWidget):
 
 
 def start_local_daemon(client):
-    """Демон на этом компьютере не отвечает: пробуем запустить пользовательскую службу systemd."""
+    """Демон на этом компьютере не отвечает: запускаем службу systemd, задание Планировщика или LaunchAgent."""
     if not client.is_local():
         return
     try:
@@ -975,11 +1008,8 @@ def start_local_daemon(client):
         return
     except Exception:
         pass
-    try:
-        subprocess.Popen(["systemctl", "--user", "start", "ydsync.service"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass
+    from . import autostart
+    autostart.daemon_start()
 
 
 def main():
@@ -987,7 +1017,7 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("ydsync")
     client = Client(load_conf())
-    lock = QtCore.QLockFile(os.path.join(tempfile.gettempdir(), "ydsync-tray-%d.lock" % os.getuid()))
+    lock = QtCore.QLockFile(os.path.join(tempfile.gettempdir(), "ydsync-tray-%s.lock" % getpass.getuser()))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):                         # трей уже запущен: только открыть окно, если просили
         if "--open" in sys.argv:

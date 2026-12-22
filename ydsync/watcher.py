@@ -1,4 +1,5 @@
-"""Мгновенное обнаружение изменений в зеркале через inotify (без внешних пакетов, ctypes).
+"""Мгновенное обнаружение изменений в зеркале: inotify на Linux (без внешних пакетов, ctypes),
+на Windows и macOS пакет watchdog (ReadDirectoryChangesW, FSEvents).
 
 Наблюдатель вешается на все папки зеркала. События копятся по папкам; когда в папке тихо
 (quiet секунд) или с первого события прошло max_wait, папка отдаётся выгрузчику для точечной проверки.
@@ -11,6 +12,7 @@ import logging
 import os
 import select
 import struct
+import sys
 import threading
 import time
 
@@ -41,9 +43,52 @@ class Watcher:
         self.thread = None
         self.limit_hit = False
         self.active = False
+        self.observer = None
+
+    # ---------- watchdog (Windows, macOS) ----------
+    def _start_watchdog(self):
+        try:
+            from watchdog.events import FileSystemEventHandler
+            from watchdog.observers import Observer
+        except ImportError:
+            log.warning("пакет watchdog не установлен: слежение за папками выключено, остаётся обход раз в %d мин "
+                        "(pip install watchdog)", self.eng.cfg["upload_scan_minutes"])
+            return False
+        w = self
+        root = self.eng.root
+
+        class H(FileSystemEventHandler):
+            def on_any_event(self, ev):
+                if ev.event_type == "opened" or ev.event_type == "closed_no_write":
+                    return
+                paths = [ev.src_path] + ([ev.dest_path] if getattr(ev, "dest_path", "") else [])
+                for pth in paths:
+                    pth = os.fsdecode(pth)
+                    rel = os.path.relpath(pth, root)
+                    if rel.startswith("..") or any(skip_name(x) for x in rel.split(os.sep) if x != "."):
+                        continue
+                    d = os.path.dirname(pth)
+                    w.mark(d)
+                    if ev.is_directory and ev.event_type in ("created", "moved"):
+                        w.mark(pth)           # новая папка: её содержимое тоже проверить
+
+        try:
+            self.observer = Observer()
+            self.observer.schedule(H(), root, recursive=True)
+            self.observer.daemon = True
+            self.observer.start()
+        except Exception as e:
+            log.warning("watchdog не запустился (%s): остаётся обычный обход", e)
+            self.observer = None
+            return False
+        self.active = True
+        log.info("watchdog: слежу за зеркалом %s", root)
+        return True
 
     # ---------- жизненный цикл ----------
     def start(self):
+        if not sys.platform.startswith("linux"):
+            return self._start_watchdog()
         try:
             libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
             self.libc = libc
@@ -62,6 +107,13 @@ class Watcher:
     def stop(self):
         self.stop_ev.set()
         self.active = False
+        if self.observer is not None:
+            try:
+                self.observer.stop()
+                self.observer.join(3)
+            except Exception:
+                pass
+            self.observer = None
         if self.thread:
             self.thread.join(3)
         if self.fd >= 0:

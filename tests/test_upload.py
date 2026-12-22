@@ -360,6 +360,37 @@ class TestWatcher(Up):
             w.stop()
 
 
+class TestWatchdogBackend(Up):
+    """Слежение через watchdog (на Windows и macOS единственное; на Linux проверяем тот же код напрямую)."""
+    def test_reports_new_deleted_and_nested(self):
+        try:
+            import watchdog  # noqa: F401
+        except ImportError:
+            self.skipTest("нет пакета watchdog")
+        from ydsync.watcher import Watcher
+        w = Watcher(self.eng, quiet=0.3, max_wait=2)
+        self.assertTrue(w._start_watchdog())
+        try:
+            time.sleep(0.5)
+            self.write("/a/new.txt", b"n")
+            os.makedirs(self.lp("/a/newdir/deeper"))
+            self.write("/a/newdir/deeper/f.txt", b"f")
+            os.makedirs(self.lp("/.ydsync-tmp"), exist_ok=True)
+            self.write("/.ydsync-tmp/t.bin", b"t")
+            os.remove(self.lp("/a/y.txt"))
+            ready = set()
+            for _ in range(100):
+                time.sleep(0.1)
+                ready |= set(w.take_ready())
+                if os.path.normcase(self.lp("/a")) in {os.path.normcase(r) for r in ready} and any(r.endswith("deeper") for r in ready):
+                    break
+            self.assertIn(os.path.normcase(self.lp("/a")), {os.path.normcase(r) for r in ready})
+            self.assertTrue(any(r.endswith("deeper") for r in ready), ready)
+            self.assertFalse(any(".ydsync-tmp" in r for r in ready), ready)
+        finally:
+            w.stop()
+
+
 class TestEmptyDirs(Up):
     def setUp(self):
         super().setUp()

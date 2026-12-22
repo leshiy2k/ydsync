@@ -36,7 +36,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm createrepo-c apt-utils dpkg-dev
 
       - name: Тесты
-        run: python3 -m pip install pytest && python3 -m pytest -q tests -k "not unmounted_mirror and not mass_delete_guard_confirm"
+        run: python3 -m pip install pytest watchdog && python3 -m pytest -q tests -k "not unmounted_mirror and not mass_delete_guard_confirm"
         continue-on-error: false
 
       - name: Пакеты deb и rpm (с подключением репозитория) и подписанные репозитории
