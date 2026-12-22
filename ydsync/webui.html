@@ -1031,7 +1031,7 @@ async function trImpPoll() {
   trImpLast = s;
   const run = s.state === "идёт";
   $("trImpScan").disabled = run; $("trImpStop").disabled = !run;
-  $("trImpGo").disabled = run || !(s.todo_files > 0);
+  $("trImpGo").disabled = run;
   if (!s.mode) { $("trimp").textContent = ""; }
   else {
     $("trimp").textContent = (s.mode === "scan" ? "Подсчёт: " : "Сохранение: ") + s.state + " · в корзине файлов: " + s.files + " (" + gb(s.bytes) +
@@ -1047,7 +1047,9 @@ async function trImpPoll() {
   if (!run && trImpTimer) { clearInterval(trImpTimer); trImpTimer = null; }
 }
 async function trImpStart(action) {
-  if (action === "download" && !confirm("Скачать в архив недостающие файлы из корзины: " + (trImpLast ? trImpLast.todo_files + " шт., " + gb(trImpLast.todo_bytes) : "") + "?")) return;
+  if (action === "download" && !confirm(trImpLast && trImpLast.mode === "scan" && trImpLast.state === "готово"
+    ? "Скачать в архив недостающие файлы из корзины: " + trImpLast.todo_files + " шт., " + gb(trImpLast.todo_bytes) + "?"
+    : "Пройти корзину и скачать в архив то, чего там ещё нет? Объём заранее неизвестен: посчитать можно кнопкой «Посчитать».")) return;
   try { const r = await api("/api/trash_import", {action}); if (!r.ok) alert("Уже идёт"); } catch (x) { alert(x.message); }
   trImpPoll();
 }
