@@ -180,6 +180,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
     <div class="xtool" style="margin-top:6px;position:static;box-shadow:none"><button id="trImpScan">Посчитать, что не сохранено в архиве</button><button id="trImpGo" disabled>Сохранить недостающее в архив</button><button id="trImpStop" disabled>Остановить</button></div>
     <p class="meta" id="trimp"></p>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;padding:4px 12px" title="Клик: все → никто → прежний выбор («–») → все. Отмечаются загруженные строки; подгруженные при прокрутке тоже, пока «Отметить все» включено"><input type="checkbox" id="trall"><b>Отметить все</b> <span id="trcnt"></span></label>
     <div id="trlist" class="xlist"></div><div id="trSent" class="meta" style="padding:10px 12px"></div></div></section>
   <section id="tab-arch" style="display:none"><div style="padding:8px 0">
     <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
@@ -1010,6 +1011,26 @@ $("arReload").addEventListener("click", () => loadArchive(undefined, true));
 $("arUp").addEventListener("click", () => loadArchive(arRel.split("/").slice(0, -1).join("/")));
 // --- корзина Диска ---
 let trSel = new Set(), trPath = "trash:/", trOrigin = "", trNext = null;
+let trRows = [], trCustom = null, trAutoAll = false;       // trRows: выбираемые строки [{id, cb}]; trCustom: последний ручной выбор
+function trMaster() {
+  const m = $("trall"), n = trRows.length, on = trRows.filter(r => trSel.has(r.id)).length;
+  m.disabled = !n;
+  m.checked = n > 0 && on === n;
+  m.indeterminate = on > 0 && on < n;
+  $("trcnt").textContent = n ? "Выбрано: " + on.toLocaleString("ru-RU") + " из " + n.toLocaleString("ru-RU") : "";
+  if (m.indeterminate) trCustom = new Set(trSel);
+}
+$("trall").addEventListener("click", () => {
+  const n = trRows.length, on = trRows.filter(r => trSel.has(r.id)).length;
+  let next;                                                // все → никто → прежний выбор (если был) → все
+  if (on === n) next = "none";
+  else if (on === 0) next = trCustom && trCustom.size > 0 && trCustom.size < n ? "custom" : "all";
+  else next = "all";
+  trSel = new Set(next === "all" ? trRows.map(r => r.id) : next === "custom" ? [...trCustom].filter(id => trRows.some(r => r.id === id)) : []);
+  trAutoAll = next === "all";
+  for (const r of trRows) r.cb.checked = trSel.has(r.id);
+  updTr();
+});
 function trBack() {
   if (trPath === "trash:/") return;
   const up = trPath.replace(/\/[^\/]*$/, "");
@@ -1034,7 +1055,7 @@ async function loadTrash(path, origin, more) {
 async function loadTrash1(path, origin, more, gen) {
   if (typeof path === "string") { trPath = path; trOrigin = origin || ""; }
   const L = $("trlist");
-  if (!more) { L.innerHTML = ""; trSel = new Set(); updTr(); trNext = null; }
+  if (!more) { L.innerHTML = ""; trSel = new Set(); trRows = []; trCustom = null; trAutoAll = false; updTr(); trNext = null; }
   $("trSent").textContent = "";
   $("trBack").disabled = trPath === "trash:/";
   $("trMore").style.display = "none";
@@ -1049,7 +1070,11 @@ async function loadTrash1(path, origin, more, gen) {
   for (const it of j.items) {
     const cb = h("input", {type: "checkbox"});
     if (!it.top) cb.disabled = true;                       // восстановить и удалить можно только объект верхнего уровня
-    cb.addEventListener("change", () => { if (cb.checked) trSel.add(it.id); else trSel.delete(it.id); updTr(); });
+    cb.addEventListener("change", () => { if (cb.checked) trSel.add(it.id); else { trSel.delete(it.id); trAutoAll = false; } updTr(); });
+    if (it.top) {
+      trRows.push({id: it.id, cb});
+      if (trAutoAll) { cb.checked = true; trSel.add(it.id); }       // «Отметить все» включено: подгруженные строки тоже отмечены
+    }
     let name, state = "";
     if (it.type === "dir") {
       name = h("a", {href: "#", text: "📁 " + it.name, on: {click: ev => { ev.preventDefault(); loadTrash(it.id, it.origin); }}});
@@ -1064,8 +1089,9 @@ async function loadTrash1(path, origin, more, gen) {
       h("span", {class: "meta", text: state}), h("span", {class: "meta", text: it.type === "file" ? fmt(it.size) : ""}),
       h("span", {class: "meta", text: fmtDate(it.deleted || it.modified)})));
   }
+  updTr();
 }
-function updTr() { $("trRestore").disabled = $("trPurge").disabled = !trSel.size; }
+function updTr() { $("trRestore").disabled = $("trPurge").disabled = !trSel.size; trMaster(); }
 async function trAct(what) {
   const ids = [...trSel];
   if (what === "purge" && !confirm("Удалить навсегда (" + ids.length + ")? Восстановить будет нельзя.")) return;
