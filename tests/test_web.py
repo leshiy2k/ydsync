@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import threading
+import shutil
 import time
 import unittest
 import urllib.error
@@ -258,6 +259,51 @@ class TestEmptyProgress(TestWeb):
         self.assertEqual(v["state"], "done")
         r = self.app.empty_state
         self.assertIn("items", r)
+
+
+class TestPlacesApi(TestWeb):
+    def wait_job(self):
+        for _ in range(200):
+            st = self.get("/api/places")["state"]
+            if st and st["state"] != "running":
+                return st
+            time.sleep(0.05)
+        self.fail("перенос не закончился")
+
+    def test_set_move_and_remove(self):
+        import tempfile
+        place = tempfile.mkdtemp(prefix="plc")
+        self.addCleanup(lambda: shutil.rmtree(place, ignore_errors=True))
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        mirror_f = os.path.join(self.cfg["mirror_root"], "a", "sub", "f2.txt")
+        self.assertTrue(os.path.isfile(mirror_f))
+        self.post("/api/places/set", {"path": "/a/sub", "dir": place, "move": True})
+        self.assertEqual(self.wait_job()["state"], "done")
+        self.assertEqual(open(os.path.join(place, "f2.txt"), "rb").read(), b"two" * 1000)
+        self.assertEqual(open(os.path.join(place, "deep", "f3.txt"), "rb").read(), b"three")
+        self.assertFalse(os.path.exists(mirror_f))
+        self.assertEqual(self.get("/api/places")["items"], [{"path": "/a/sub", "dir": os.path.abspath(place), "online": True}])
+        self.assertEqual(self.names("/a")["sub"]["place"], os.path.abspath(place))
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        self.assertIn("/a/sub/f2.txt", self.fake.files)                      # перенос не воспринят как удаление
+        self.post("/api/places/remove", {"path": "/a/sub", "move": True})
+        self.assertEqual(self.wait_job()["state"], "done")
+        self.assertTrue(os.path.isfile(mirror_f))
+        self.assertEqual(os.listdir(place), [])
+        self.assertEqual(self.get("/api/places")["items"], [])
+
+    def test_validation(self):
+        import tempfile
+        place = tempfile.mkdtemp(prefix="plc")
+        self.addCleanup(lambda: shutil.rmtree(place, ignore_errors=True))
+        for body in ({"path": "/", "dir": place}, {"path": "/nope", "dir": place},
+                     {"path": "/a", "dir": place + "_missing"}, {"path": "/a", "dir": self.cfg["mirror_root"]},
+                     {"path": "/a", "dir": "relative/dir"}):
+            with self.assertRaises(urllib.error.HTTPError, msg=str(body)):
+                self.post("/api/places/set", body)
 
 
 class TestEmptyStop(TestWeb):

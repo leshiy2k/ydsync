@@ -55,26 +55,30 @@ class Watcher:
                         "(pip install watchdog)", self.eng.cfg["upload_scan_minutes"])
             return False
         w = self
+
+        def make_handler(root):
+            class H(FileSystemEventHandler):
+                def on_any_event(self, ev):
+                    if ev.event_type == "opened" or ev.event_type == "closed_no_write":
+                        return
+                    paths = [ev.src_path] + ([ev.dest_path] if getattr(ev, "dest_path", "") else [])
+                    for pth in paths:
+                        pth = os.fsdecode(pth)
+                        rel = os.path.relpath(pth, root)
+                        if rel.startswith("..") or any(skip_name(x) for x in rel.split(os.sep) if x != "."):
+                            continue
+                        d = os.path.dirname(pth)
+                        w.mark(d)
+                        if ev.is_directory and ev.event_type in ("created", "moved"):
+                            w.mark(pth)           # новая папка: её содержимое тоже проверить
+            return H()
+
         root = self.eng.root
-
-        class H(FileSystemEventHandler):
-            def on_any_event(self, ev):
-                if ev.event_type == "opened" or ev.event_type == "closed_no_write":
-                    return
-                paths = [ev.src_path] + ([ev.dest_path] if getattr(ev, "dest_path", "") else [])
-                for pth in paths:
-                    pth = os.fsdecode(pth)
-                    rel = os.path.relpath(pth, root)
-                    if rel.startswith("..") or any(skip_name(x) for x in rel.split(os.sep) if x != "."):
-                        continue
-                    d = os.path.dirname(pth)
-                    w.mark(d)
-                    if ev.is_directory and ev.event_type in ("created", "moved"):
-                        w.mark(pth)           # новая папка: её содержимое тоже проверить
-
         try:
             self.observer = Observer()
-            self.observer.schedule(H(), root, recursive=True)
+            for r in self.eng.local_roots():          # зеркало и папки привязок
+                if os.path.isdir(r):
+                    self.observer.schedule(make_handler(r), r, recursive=True)
             self.observer.daemon = True
             self.observer.start()
         except Exception as e:
@@ -180,7 +184,7 @@ class Watcher:
 
     def run(self):
         t0 = time.time()
-        n = self.add_tree(self.eng.root)
+        n = sum(self.add_tree(r) for r in self.eng.local_roots() if os.path.isdir(r))     # зеркало и папки привязок
         self.active = True
         log.info("inotify: слежу за %d папками (%.1f с)%s", n, time.time() - t0,
                  ", лимит исчерпан" if self.limit_hit else "")

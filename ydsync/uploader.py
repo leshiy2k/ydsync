@@ -131,10 +131,11 @@ class Uploader:
 
     def remote_of(self, ld):
         """Локальная папка зеркала -> путь в облаке (с учётом сокращённых длинных имён)."""
-        rel = os.path.relpath(ld, self.eng.root)
+        k, base = self.eng.place_by_local(ld)             # папка привязки или зеркало
+        rel = os.path.relpath(ld, base)
         if rel == ".":
-            return "/"
-        p = "/"
+            return k
+        p = k
         for comp in rel.split(os.sep):
             cname = comp
             for n in self.eng.db.children(p):
@@ -261,7 +262,7 @@ class Uploader:
                 rows[r["path"]] = r
             # удалённую на устройстве подпапку целиком (дерево внутри неё) всё же читаем: из неё уйдут удаления в облако
             for sd in eng.db.local_subdirs(d):
-                if not os.path.lexists(eng.local_path(sd)):
+                if not eng.offline(sd) and not os.path.lexists(eng.local_path(sd)):
                     for r in eng.db.local_in_subtree(sd):
                         rows[r["path"]] = r
         noup = eng.db.noup_all()
@@ -276,6 +277,8 @@ class Uploader:
         for p, r in rows.items():
             if p in seen or not eng.wanted(p):
                 continue
+            if eng.offline(p):
+                continue                                  # диск привязки отключён: файлы не «пропали», а недоступны
             if not os.path.lexists(eng.local_path(p)):
                 if eng.db.q("SELECT 1 FROM nodes WHERE path=?", (p,), fresh=False):
                     gone.append((p, r))
@@ -308,6 +311,8 @@ class Uploader:
         for p, r in rows.items():
             if p in seen or not eng.wanted(p):
                 continue
+            if eng.offline(p):
+                continue                                  # диск привязки отключён: файлы не «пропали», а недоступны
             if not os.path.lexists(eng.local_path(p)):
                 if eng.db.q("SELECT 1 FROM nodes WHERE path=?", (p,), fresh=False):
                     gone.append((p, r))
@@ -321,8 +326,16 @@ class Uploader:
         if os.path.isfile(lp):
             self._file(rp, lp, rows, noup, new, mod, seen, node=None, check_node=True)
             return
-        if not os.path.isdir(lp):
-            return
+        done = set()
+        if os.path.isdir(lp):
+            self._walk_dir(rp, lp, rows, noup, new, mod, seen, deep, done)
+        # папки привязок лежат вне этого каталога на устройстве: заходим в них как в вложенные
+        for child in eng.place_children(rp):
+            if child not in done and eng.descend(child):
+                self._walk(child, rows, noup, new, mod, seen, deep)
+
+    def _walk_dir(self, rp, lp, rows, noup, new, mod, seen, deep, done):
+        eng = self.eng
         names = {}
         for n in eng.db.children(rp):
             names[posixpath.basename(n["path"])] = n
@@ -346,6 +359,7 @@ class Uploader:
                             self.new_dirs[p] = p             # новая пустая папка: создать в облаке
                         continue
                     if eng.descend(p) and (deep or cname not in names):
+                        done.add(p)
                         self._walk(p, rows, noup, new, mod, seen, deep)
                 elif e.is_file(follow_symlinks=False) and eng.wanted(p):
                     self._file(p, e.path, rows, noup, new, mod, seen, node=names.get(cname))

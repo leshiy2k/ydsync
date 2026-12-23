@@ -323,7 +323,7 @@ async function refreshStatus() {
   di.innerHTML = ""; di.style.color = "";
   for (const d of dk) {
     const low = s.disk.min_free && d.free < s.disk.min_free * 2;
-    const nm = d.roles.map(r => r === "mirror" ? "зеркало" : "архив").join(" и ");
+    const nm = d.roles.map(r => r === "mirror" ? "зеркало" : r === "archive" ? "архив" : "📍 " + r.slice(6)).join(" и ");
     di.append(h("span", {style: low ? "color:var(--bad,#c33);font-weight:600" : "", title: d.path + "\nвсего " + fmt(d.total),
       text: (di.childNodes.length ? " · " + nm + ": " : "Свободно (" + nm + "): ") + fmt(d.free) + " из " + fmt(d.total)}));
   }
@@ -402,6 +402,9 @@ async function refreshStatus() {
   for (const t of (s.prio || [])) if (!(t.mode === "reread" && t.state === "готово")) b.append(h("div", {class: "banner", text: (t.mode === "reread" ? "🔄 Перечитываю: " : "⬇ Вне очереди: ") + t.path + " — " + t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "")}));
   if (s.move && s.move.state === "running") b.append(h("div", {class: "banner", text: "Перенос папки зеркала в " + s.move.to + ": " + (s.move.mode === "rename" ? "переименование…" : fmt(s.move.done) + " из " + fmt(s.move.total))}));
   if (s.move && s.move.state === "done") { b.append(h("div", {class: "banner", text: "Перенос завершён, демон перезапускается…"})); if (!window.restarting) waitRestart($("phase")); }
+  const ps = s.places_state;
+  if (ps && ps.state === "running") b.append(h("div", {class: "banner", text: "Привязка папки " + ps.path + ": " + (ps.mode === "copy" ? "копирую " + fmt(ps.done) + " из " + fmt(ps.total) : ps.mode === "rename" ? "переношу…" : "подготовка…")}));
+  if (ps && ps.state === "error") b.append(h("div", {class: "banner bad", text: "Привязка папки " + ps.path + " не удалась: " + ps.msg}));
   if (s.move && s.move.state === "error") b.append(h("div", {class: "banner bad", text: "Перенос не удался: " + s.move.msg}));
   if (s.no_login) b.append(h("div", {class: "banner", text: "Нет входа в Яндекс: открой вкладку «Аккаунт» и нажми «Войти»."}));
   if (s.fatal) b.append(h("div", {class: "banner bad", text: "Остановлено: " + s.fatal}));
@@ -460,6 +463,7 @@ function stIcon(e) {
 }
 function tip(e) {
   if (e.local_only) return e.empty ? "Пустая папка (только на устройстве)" : "Только на устройстве, ожидает выгрузки в облако";
+  if (e.place) return "Хранится в: " + e.place + (e.scanned ? " · " + e.files + " файлов, " + fmt(e.bytes) : "");
   if (e.type === "dir" && e.scanned && e.files === 0) return "Пустая папка";
   if (e.type === "dir" && e.scanned) return e.files + " файлов, " + fmt(e.bytes) + (e.selected || e.pinned || e.partial ? " · скачано " + e.local_files + " (" + fmt(e.local_bytes) + ")" : "");
   return stIcon(e)[1] + (e.pinned ? " · закреплено 📌" : "");
@@ -570,7 +574,7 @@ function rowEl(e, i) {
   const si = stIcon(e);
   const cut = clip && clip.mode === "cut" && clip.paths.includes(e.path);
   const row = h("div", {class: "xr" + (sel.has(e.path) ? " xs" : "") + (cut ? " cut" : ""), title: tip(e), draggable: true},
-    h("div", {class: "xn"}, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0], title: si[1]}), h("span", {text: e.type === "dir" ? "📁 " : "📄 "}), h("span", {class: "nm", text: e.name}), e.public ? h("span", {class: "lnk", text: " 🔗", title: "Есть публичная ссылка"}) : null,
+    h("div", {class: "xn"}, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0], title: si[1]}), h("span", {text: e.type === "dir" ? "📁 " : "📄 "}), h("span", {class: "nm", text: e.name}), e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null, e.public ? h("span", {class: "lnk", text: " 🔗", title: "Есть публичная ссылка"}) : null,
       e.folder ? h("span", {class: "fld2", text: e.folder, title: e.folder}) : null),
     h("div", {class: "xc r", text: e.type === "file" ? fmt(e.size) : ""}), h("div", {class: "xc", text: typeOf(e)}), h("div", {class: "xc", text: fmtDate(e.modified)}));
   row.dataset.path = e.path;
@@ -729,6 +733,23 @@ async function setSync(es, want) {
   for (const e of es) { try { await api("/api/select", {path: e.path, selected: want}); } catch (x) { alert(x.message); break; } }
   await reload();
 }
+function pickDir(title, start, done) {
+  fsInside = false; $("fsinlab").style.display = "none";
+  $("fstitle").textContent = title; fsDone = done; $("fsbox").style.display = ""; fsLoad(start || "");
+}
+function placeSet(e) {
+  pickDir("Где хранить «" + e.name + "» на устройстве (папка должна существовать)", e.place || "", async dir => {
+    const mv = confirm("Привязка: «" + e.path + "» → " + dir + "\n\nПеренести уже скачанные файлы в эту папку?\nОК: перенести (на время переноса загрузка и выгрузка приостанавливаются).\nОтмена: не переносить, файлы скачаются заново, прежние останутся на месте.");
+    try { await api("/api/places/set", {path: e.path, dir, move: mv}); } catch (x) { alert(x.message); }
+    await reload();
+  });
+}
+async function placeRemove(e) {
+  const mv = confirm("Вернуть «" + e.path + "» в папку зеркала?\n\nОК: перенести файлы обратно.\nОтмена: только снять привязку (файлы останутся в " + e.place + ").");
+  if (!confirm("Снять привязку «" + e.path + "»" + (mv ? " и перенести файлы в зеркало" : " без переноса файлов") + "?")) return;
+  try { await api("/api/places/remove", {path: e.path, move: mv}); } catch (x) { alert(x.message); }
+  await reload();
+}
 async function togglePin(e) {
   try { await api("/api/pin", {path: e.path, pinned: !e.pin_own}); } catch (x) { alert(x.message); }
   await reload();
@@ -832,6 +853,10 @@ function showMenu(x, y, es) {
     menu.push(["Сохранить на компьютере", () => setSync(es, true), loc || es.every(z => z.selected)]);
     menu.push(["Оставить только в облаке", () => setSync(es, false), loc || !es.some(z => z.selected || z.partial)]);
     if (n === 1) menu.push([e.pin_own ? "Снять закрепление 📌" : "Закрепить 📌", () => togglePin(e), e.pinned && !e.pin_own]);
+    if (n === 1 && e.type === "dir") {
+      menu.push(["Хранить в другом месте… 📍", () => placeSet(e), loc]);
+      if (e.place) menu.push(["Хранить в папке зеркала (снять привязку)", () => placeRemove(e), false]);
+    }
     menu.push(null);
     menu.push(["Вырезать" + sfx, () => setClip("cut", es), false]);
     menu.push(["Копировать" + sfx, () => setClip("copy", es), false]);

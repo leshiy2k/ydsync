@@ -248,6 +248,7 @@ class App:
         e = {"name": it["name"], "path": p, "type": it["type"], "size": it.get("size") or 0,
              "modified": it.get("modified"), "rule": rule, "selected": selected,
              "pinned": eng.pinned(p), "pin_own": p in eng.pins, "pend_up": self._up_count(p),
+             "place": eng.places.get(p),
              "public": (p in pre["link"]) if pre else self.db.link_get(p) is not None}
         with eng.stat_lock:
             act = list(eng.active)
@@ -771,6 +772,120 @@ class App:
             eng.paused = False
             eng.wake.set()
 
+    # ---------- привязки: облачная папка хранится в другом месте на устройстве ----------
+    def places_view(self):
+        eng = self.eng
+        out = []
+        for k, v in sorted(eng.places.items()):
+            out.append({"path": k, "dir": v, "online": os.path.isdir(v)})
+        return {"items": out, "state": eng.places_state}
+
+    def _check_place(self, path, d, cur=None):
+        eng = self.eng
+        d = (d or "").strip()
+        if not d or not os.path.isabs(d):
+            raise ValueError("нужен полный путь к существующей папке")
+        d = os.path.abspath(d)
+        if not os.path.isdir(d):
+            raise ValueError("папки нет: %s (программа сама её не создаёт, создай и смонтируй заранее)" % d)
+        nd = os.path.normcase(d)                                  # Windows: регистр не важен
+
+        def overlap(other):
+            no = os.path.normcase(other)
+            return nd == no or nd.startswith(no + os.sep) or no.startswith(nd + os.sep)
+        for name, other in (("зеркала", eng.root), ("архива", eng.archive_root)):
+            if overlap(other):
+                raise ValueError("папка не должна пересекаться с папкой %s (%s)" % (name, other))
+        for k, v in eng.places.items():
+            if k != cur and overlap(v):
+                raise ValueError("папка пересекается с привязкой «%s» (%s)" % (k, v))
+        probe = os.path.join(d, ".ydsync-write-test")
+        try:
+            with open(probe, "w") as f:
+                f.write("x")
+            os.remove(probe)
+        except OSError as e:
+            raise ValueError("в папку нельзя писать: %s" % e)
+        return d
+
+    def places_set(self, path, d, move=True):
+        eng = self.eng
+        p = norm(path)
+        if p == "/":
+            raise ValueError("корень нельзя привязать: для него есть «Папка зеркала» в настройках")
+        node = eng.node(p)
+        if not node or node["type"] != "dir":
+            raise ValueError("в облаке нет такой папки")
+        d = self._check_place(p, d, cur=p)
+        old = eng.places.get(p)
+        if old == d:
+            raise ValueError("уже привязана к этой папке")
+        self._places_job("set", p, d, move)
+
+    def places_remove(self, path, move=True):
+        p = norm(path)
+        if p not in self.eng.places:
+            raise ValueError("такой привязки нет")
+        self._places_job("remove", p, None, move)
+
+    def _places_job(self, action, p, d, move):
+        eng = self.eng
+        if eng.places_state and eng.places_state.get("state") == "running":
+            raise ValueError("идёт перенос файлов привязки, дождись окончания")
+        eng.places_state = {"state": "running", "action": action, "path": p, "dir": d, "done": 0, "total": 0, "mode": "",
+                            "msg": ""}
+        threading.Thread(target=self._places_run, args=(action, p, d, move), daemon=True, name="places").start()
+
+    def _places_run(self, action, p, d, move):
+        eng, st = self.eng, self.eng.places_state
+        eng.paused = True
+        eng.interrupt.set()
+        eng.request_cycle()
+        deadline = time.time() + 900
+        while eng.in_cycle and time.time() < deadline:
+            time.sleep(0.2)
+        try:
+            src = eng.local_path(p)                                        # где папка лежит сейчас (привязка или зеркало)
+            min_free = self.cfg["min_free_gb"] * (1 << 30)
+            if action == "set":
+                if move and os.path.isdir(src):
+                    log.info("привязка %s: перенос %s -> %s", p, src, d)
+                    mover.move_contents(src, d, st, min_free)
+                    if src not in eng.local_roots():
+                        try:
+                            os.rmdir(src)                                  # пустая прежняя папка в зеркале
+                            eng.prune(os.path.dirname(src))
+                        except OSError:
+                            pass
+            elif move:                                                     # вернуть в зеркало (или в охватывающую привязку)
+                saved = eng.places
+                eng._set_places({k: v for k, v in saved.items() if k != p})
+                try:
+                    back = eng.local_path(p)
+                finally:
+                    eng._set_places(saved)
+                os.makedirs(back, exist_ok=True)
+                log.info("привязка %s снята: перенос %s -> %s", p, src, back)
+                mover.move_contents(src, back, st, min_free)
+            places = dict(eng.places)
+            if action == "set":
+                places[p] = d
+            else:
+                places.pop(p, None)
+            eng.set_places(places)
+            eng.scanned.discard(p)
+            eng.restart_watch()
+            st["state"] = "done"
+            log.warning("привязки: %s %s", "задана" if action == "set" else "снята", p)
+        except Exception as e:
+            st["state"], st["msg"] = "error", str(e)
+            log.error("привязка %s не удалась: %s", p, e)
+        finally:
+            eng.paused = False
+            eng.interrupt.clear()
+            eng.request_cycle(full=True)
+            eng.wake.set()
+
     # ---------- открытие файлов (двойной клик) ----------
     def open_start(self, path):
         p = norm(path)
@@ -919,7 +1034,8 @@ class App:
     def _disk_info(self):
         """Свободное место на разделах зеркала и архива (один раздел показывается один раз)."""
         out, seen = [], {}
-        for key, path in (("mirror", self.cfg.get("mirror_root")), ("archive", self.cfg.get("archive_root"))):
+        for key, path in ([("mirror", self.cfg.get("mirror_root")), ("archive", self.cfg.get("archive_root"))]
+                          + [("place:" + k, v) for k, v in sorted(self.eng.places.items())]):
             if not path:
                 continue
             r = _disk_free(path)
@@ -1009,7 +1125,7 @@ class App:
             "totals": self._live_totals(), "rules": len(self.sel.rules), "pins": len(eng.pins),
             "session_files": eng.files_done, "session_bytes": eng.bytes_done,
             "disk": self._disk_info(), "update": self.upd.view(),
-            "move": eng.move_state, "no_login": self.api.store.info()["source"] == "none",
+            "move": eng.move_state, "places_state": eng.places_state, "no_login": self.api.store.info()["source"] == "none",
         }
 
 
@@ -1194,6 +1310,8 @@ def make_handler(app, user, password):
                         return self._send(200, d)
                     except ValueError as e:
                         return self._send(400, {"error": str(e)})
+                if u.path == "/api/places":
+                    return self._send(200, app.places_view())
                 if u.path == "/api/trash":
                     return self._send(200, app.trash_list(q.get("path", ["trash:/"])[0], q.get("origin", [""])[0], int(q.get("offset", ["0"])[0] or 0)))
                 if u.path == "/api/trash/open":
@@ -1267,6 +1385,10 @@ def make_handler(app, user, password):
                 elif path == "/api/update/install":
                     ok, msg = app.upd.install()
                     return self._send(200 if ok else 400, {"ok": ok, "msg": msg})
+                elif path == "/api/places/set":
+                    app.places_set(body["path"], body["dir"], bool(body.get("move", True)))
+                elif path == "/api/places/remove":
+                    app.places_remove(body["path"], bool(body.get("move", True)))
                 elif path == "/api/halt":
                     app.eng.halt(True)
                 elif path == "/api/resume":

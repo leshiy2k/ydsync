@@ -67,6 +67,10 @@ class Engine:
         self.dry = dry
         self.root = os.path.abspath(cfg["mirror_root"])
         self.tmpdir = os.path.join(self.root, ".ydsync-tmp")
+        self.places = {}                                 # облачная папка -> другая папка на устройстве («привязки»)
+        self._places_sorted = []
+        self._off_logged = {}
+        self.places_state = None                         # перенос файлов при смене привязки (web.py)
         self.archive_root = os.path.abspath(cfg["archive_root"])
         if not dry:                                     # папки есть сразу, «Показать в проводнике» не падает
             for d in (self.root, self.archive_root):
@@ -79,6 +83,10 @@ class Engine:
         mode = str(cfg.get("fs_names", "auto")).lower()
         self.fs_win = mode == "on" or (mode == "auto" and os.name == "nt")
         self.fs_ci = mode == "on" or (mode == "auto" and (os.name == "nt" or _names.case_insensitive(self.root)))
+        try:
+            self._set_places(json.loads(db.meta_get("places") or "{}"))
+        except Exception as e:
+            log.warning("привязки папок: не прочитал (%s)", e)
         self.fsn = db.fsnames_all()                      # облачный путь -> имя на устройстве, только отличающиеся от правила
         self.fsn_by_parent = {}
         for _p, _n in self.fsn.items():
@@ -633,24 +641,98 @@ class Engine:
                 self.fsn_by_parent.setdefault(parent, {})[posixpath.basename(pth)] = local
             log.info("имена на устройстве: %d в %s различаются по регистру или недопустимы (получили суффикс)", len(new), parent)
 
+    # ---------- привязки: облачная папка хранится не в зеркале, а в другой папке на устройстве ----------
+    def _set_places(self, places):
+        out = {}
+        for k, v in (places or {}).items():
+            k = "/" + "/".join(x for x in str(k).split("/") if x)
+            if k != "/" and v:
+                out[k] = os.path.abspath(str(v))
+        self.places = out
+        self._places_sorted = sorted(out.items(), key=lambda kv: -len(kv[0]))     # длинные пути вперёд
+
+    def set_places(self, places):
+        self._set_places(places)
+        self.db.meta_set("places", json.dumps(self.places, ensure_ascii=False))
+
+    def place_of(self, p):
+        """(облачный путь привязки, папка на устройстве) для облачного пути p; без привязки ("/", зеркало)."""
+        for k, v in self._places_sorted:
+            if p == k or p.startswith(k + "/"):
+                return k, v
+        return "/", self.root
+
+    def base_for(self, p):
+        return self.place_of(p)[1]
+
+    def note_offline(self, p):
+        k, base = self.place_of(p)
+        if time.time() - self._off_logged.get(k, 0) > 600:
+            self._off_logged[k] = time.time()
+            log.warning("папка привязки недоступна, пропускаю: %s (%s)", k, base)
+
+    def offline(self, p):
+        """Папка привязки недоступна (диск отключён, том не смонтирован): ничего в ней не создаём и не удаляем.
+        Саму папку привязки программа не создаёт никогда, иначе при отсутствии тома файлы ушли бы на системный диск."""
+        k, base = self.place_of(p)
+        return k != "/" and not os.path.isdir(base)
+
+    def tmp_for(self, p):
+        """Папка временных файлов на том же томе, что и целевой файл (иначе переименование превращается в копирование)."""
+        k, base = self.place_of(p)
+        return self.tmpdir if k == "/" else os.path.join(base, ".ydsync-tmp")
+
+    def cloud_of_local(self, lp):
+        """Облачный путь по локальному (без учёта сокращённых имён): привязка или зеркало."""
+        k, base = self.place_by_local(lp)
+        rel = os.path.relpath(lp, base)
+        if rel == ".":
+            return k
+        return (k if k != "/" else "") + "/" + rel.replace(os.sep, "/")
+
+    def place_children(self, rp):
+        """Облачные папки, которые лежат на устройстве вне каталога rp, но в облаке находятся прямо под ним
+        (первая часть пути привязки ниже rp)."""
+        out = set()
+        pre = "/" if rp == "/" else rp + "/"
+        for k in self.places:
+            if k.startswith(pre):
+                out.add(pre + k[len(pre):].split("/")[0])
+        return sorted(out)
+
+    def local_roots(self):
+        return [self.root] + [v for _k, v in self._places_sorted]
+
+    def place_by_local(self, lp):
+        """Для локального пути: (облачный путь привязки, папка привязки) самой глубокой привязки, внутри которой он лежит."""
+        best = ("/", self.root)
+        for k, v in self.places.items():
+            if (lp == v or lp.startswith(v + os.sep)) and (best[0] == "/" or len(v) > len(best[1])):
+                best = (k, v)
+        return best
+
     def local_path(self, p):
         names = [x for x in p.split("/") if x]
         if any(x in (".", "..") for x in names):
             raise ValueError("небезопасный путь: %r" % p)
+        k, base = self.place_of(p)
+        skip = len([x for x in k.split("/") if x])
         if self.fsn:
             parts, cur = [], ""
-            for x in names:
+            for i, x in enumerate(names):
                 cur += "/" + x
-                parts.append(self.local_comp(cur))
+                if i >= skip:
+                    parts.append(self.local_comp(cur))
         else:
-            parts = [self.plain_comp(x) for x in names]
-        lp = os.path.join(self.root, *parts)
-        if not lp.startswith(self.root + os.sep):
+            parts = [self.plain_comp(x) for x in names[skip:]]
+        lp = os.path.join(base, *parts)
+        if not lp.startswith(base + os.sep) and not (k != "/" and lp == base):
             raise ValueError("путь вне зеркала: %r" % p)
         return lp
 
     def prune(self, d):
-        while d.startswith(self.root + os.sep):
+        roots = self.local_roots()
+        while any(d.startswith(r + os.sep) for r in roots):      # саму папку зеркала или привязки не убираем
             try:
                 os.rmdir(d)
             except OSError:
@@ -662,7 +744,7 @@ class Engine:
         if self.dry:
             log.info("[dry-run] %s: %s (%s)", policy, p, reason)
             return
-        if self.halted:
+        if self.halted or self.offline(p):
             return
         lp = self.local_path(p)
         if policy == "keep" and os.path.isfile(lp):
@@ -1083,8 +1165,13 @@ class Engine:
         if self.interrupt.is_set():     # пришёл сигнал (смена выбора): очередь пакета не качаем
             return False
         size = size or 0
-        os.makedirs(self.root, exist_ok=True)
-        if shutil.disk_usage(self.root).free - size < self.cfg["min_free_gb"] * GIB:
+        if self.offline(p):                                  # диск привязки отключён: не создаём папок на другом томе
+            self.note_offline(p)
+            return False
+        base = self.base_for(p)
+        if base == self.root:
+            os.makedirs(self.root, exist_ok=True)
+        if shutil.disk_usage(base).free - size < self.cfg["min_free_gb"] * GIB:
             raise DiskFull("мало места: останавливаюсь")
         lp = self.local_path(p)
         if self.local_changed(p, lp):                        # до регистрации в active, чтобы не мешать выгрузке
@@ -1094,8 +1181,9 @@ class Engine:
             return False        # пока идёт обход для выгрузки, удалённое на устройстве не воскрешаем: решит выгрузка
         if not os.path.lexists(lp) and md5 and self.restore_from_archive(p, md5, size, modified, lp):
             return True
-        os.makedirs(self.tmpdir, exist_ok=True)
-        tmp = os.path.join(self.tmpdir, hashlib.sha1(p.encode()).hexdigest() + ".part")
+        tmpd = self.tmp_for(p)
+        os.makedirs(tmpd, exist_ok=True)
+        tmp = os.path.join(tmpd, hashlib.sha1(p.encode()).hexdigest() + ".part")
         with self.stat_lock:
             self.active[p] = {"size": size, "done": 0, "t": time.time()}
         try:
@@ -1444,11 +1532,16 @@ class Engine:
             job["done"] = size
             self.sel.add_includes([p])
             return lp
-        os.makedirs(self.root, exist_ok=True)
-        if shutil.disk_usage(self.root).free - size < self.cfg["min_free_gb"] * GIB:
+        if self.offline(p):
+            raise ValueError("папка привязки недоступна: %s" % self.base_for(p))
+        base = self.base_for(p)
+        if base == self.root:
+            os.makedirs(self.root, exist_ok=True)
+        if shutil.disk_usage(base).free - size < self.cfg["min_free_gb"] * GIB:
             raise DiskFull("мало места для скачивания")
-        os.makedirs(self.tmpdir, exist_ok=True)
-        tmp = os.path.join(self.tmpdir, hashlib.sha1(p.encode()).hexdigest() + ".open.part")
+        tmpd = self.tmp_for(p)
+        os.makedirs(tmpd, exist_ok=True)
+        tmp = os.path.join(tmpd, hashlib.sha1(p.encode()).hexdigest() + ".open.part")
         href = self.api.download_href(p)
         if href is None:
             raise ValueError("файл исчез из облака")
@@ -1503,7 +1596,7 @@ class Engine:
     def cleanup_now(self, p):
         """Снят выбор с p: убираем локальные копии сразу, не дожидаясь конца текущего (долгого) цикла."""
         victims = [r["path"] for r in self.db.local_in_subtree(p)
-                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending]
+                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending and not self.offline(r["path"])]
         self.db.dlq_del_subtree(p)
         self.db.fail_del_subtree(p)
         if not victims:
@@ -1520,7 +1613,7 @@ class Engine:
 
     def cleanup(self, force=False):
         victims = [r["path"] for r in self.db.iter_local()
-                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending]
+                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending and not self.offline(r["path"])]
         force = force or self.force_once
         self.blocked_delete = 0
         if len(victims) > self.cfg["max_delete"] and not force:
@@ -1768,6 +1861,14 @@ class Engine:
         self.trash_busy = True
         self.last_trash = time.time()
         threading.Thread(target=self._trash_thread, daemon=True, name="trash").start()
+
+    def restart_watch(self):
+        """Привязки изменились: слежение нужно перестроить (новые папки на другом томе)."""
+        if self.watcher is not None:
+            self.watcher.stop()
+            self.watcher = None
+        self._watch_failed = False
+        self.maybe_watch()
 
     def maybe_watch(self):
         """Включает/выключает inotify-наблюдателя по настройкам (меняются на лету)."""

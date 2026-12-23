@@ -295,7 +295,7 @@ def restore(eng, rels):
             except (OSError, ValueError) as e:
                 errors.append("%s: %s" % (cloud, e))
                 continue
-            final = "/" + os.path.relpath(lp, eng.root).replace(os.sep, "/")
+            final = eng.cloud_of_local(lp)
             eng.sel.add_includes([final])
             eng.db.arch_del(f)
             eng.ev("восстановлен из архива (вручную)", final, f)

@@ -67,6 +67,8 @@ def make_dir(eng, parent, name):
         raise ValueError("«%s» уже существует" % name)
     if parent != "/" and not _exists(eng, parent):
         raise ValueError("родительской папки нет в облаке")
+    if eng.offline(p):
+        raise ValueError("папка привязки недоступна на устройстве: %s" % eng.base_for(p))
     eng.api.mkdir(p)
     os.makedirs(eng.local_path(p), exist_ok=True)          # на устройстве папка появляется сразу, даже если родитель только в облаке
     _put_node(eng, p)
@@ -217,14 +219,18 @@ def receive_upload(eng, folder, name, read, length):
     name = valid_name(name)
     if folder != "/" and not _exists(eng, folder):
         raise ValueError("такой папки нет в облаке")
-    if shutil.disk_usage(eng.root if os.path.isdir(eng.root) else os.path.dirname(eng.root)).free \
+    if eng.offline(folder):
+        raise ValueError("папка привязки недоступна на устройстве: %s" % eng.base_for(folder))
+    base = eng.base_for(folder)
+    if shutil.disk_usage(base if os.path.isdir(base) else os.path.dirname(base)).free \
             - length < eng.cfg["min_free_gb"] * (1 << 30):
         raise ValueError("мало места на устройстве")
     final = _free_name(eng, folder, name)
     p = _join(folder, final)
     lp = eng.local_path(p)
-    os.makedirs(eng.tmpdir, exist_ok=True)
-    tmp = os.path.join(eng.tmpdir, uuid.uuid4().hex + ".upload")
+    tmpd = eng.tmp_for(p)
+    os.makedirs(tmpd, exist_ok=True)
+    tmp = os.path.join(tmpd, uuid.uuid4().hex + ".upload")
     got = 0
     try:
         with open(tmp, "wb") as f:

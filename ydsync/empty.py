@@ -61,16 +61,16 @@ def find(eng, progress=None):
             pg["items"].append(found[d])
     # папки только на NAS (в облаке неизвестны) без файлов
     pg.update(phase="папки на устройстве", n=0)
-    for d, subs, files in os.walk(eng.root):
-        pg["n"] += 1
-        subs[:] = [s for s in subs if not skip_name(s)]
-        rel = os.path.relpath(d, eng.root)
-        if rel == ".":
-            continue
-        p = "/" + rel.replace(os.sep, "/")
-        if p not in known and not _has_file_local(d):
-            found[p] = {"path": p, "cloud": False, "local": True}
-            pg["items"].append(found[p])
+    for walk_root in [r for r in eng.local_roots() if os.path.isdir(r)]:        # зеркало и папки привязок
+        for d, subs, files in os.walk(walk_root):
+            pg["n"] += 1
+            subs[:] = [s for s in subs if not skip_name(s)]
+            if d == walk_root:
+                continue
+            p = eng.cloud_of_local(d)
+            if p not in known and not _has_file_local(d):
+                found[p] = {"path": p, "cloud": False, "local": True}
+                pg["items"].append(found[p])
     # оставляем только самые верхние
     keys = sorted(found)
     top = []

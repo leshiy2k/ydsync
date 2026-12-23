@@ -74,3 +74,76 @@ def move(old, new, state, min_free=0):
             os.rmdir(d)
         except OSError:
             pass
+
+
+# ---------- перенос содержимого между папками (папка привязки может быть точкой монтирования: её саму не переименовать) ----------
+SKIP = (".ydsync-tmp",)
+
+
+def _entries(d):
+    try:
+        return [e for e in os.listdir(d) if e not in SKIP]
+    except OSError:
+        return []
+
+
+def check_contents(src, dst):
+    """src (может не существовать) -> содержимое переносим в существующую dst; одноимённых записей быть не должно."""
+    src, dst = os.path.abspath(src), os.path.abspath(dst)
+    if src == dst:
+        raise MoveError("папки совпадают")
+    if src.startswith(dst + os.sep) or dst.startswith(src + os.sep):
+        raise MoveError("папки не должны лежать одна внутри другой")
+    if not os.path.isdir(dst):
+        raise MoveError("папка назначения недоступна: %s" % dst)
+    clash = sorted(set(_entries(src)) & set(_entries(dst)))
+    if clash:
+        raise MoveError("в папке назначения уже есть: %s" % ", ".join(clash[:5]))
+    return src, dst
+
+
+def move_contents(src, dst, state, min_free=0):
+    """Переносит всё из src внутрь dst (dst остаётся на месте). Тот же том: переименования; иначе копирование
+    с проверкой места, которое можно безопасно повторить. src после переноса остаётся пустой папкой (её убирает вызывающий)."""
+    src, dst = check_contents(src, dst)
+    state.update(done=0, total=0, mode="")
+    if not os.path.isdir(src) or not _entries(src):
+        state["mode"] = "пусто"
+        return
+    same = os.stat(src).st_dev == os.stat(dst).st_dev
+    if not same:
+        total = _size(src)
+        state["total"] = total
+        if shutil.disk_usage(dst).free < total + min_free:
+            raise MoveError("в новом месте не хватает свободного места")
+    state["mode"] = "rename" if same else "copy"
+    for name in _entries(src):
+        a, b = os.path.join(src, name), os.path.join(dst, name)
+        if same:
+            os.rename(a, b)
+            continue
+        if os.path.isdir(a) and not os.path.islink(a):
+            for d, _, fs in os.walk(a):
+                dd = os.path.join(b, os.path.relpath(d, a))
+                os.makedirs(dd, exist_ok=True)
+                for f in fs:
+                    s_, d_ = os.path.join(d, f), os.path.join(dd, f)
+                    size = os.path.getsize(s_)
+                    if not (os.path.exists(d_) and os.path.getsize(d_) == size):
+                        tmp = d_ + ".ydmove"
+                        shutil.copy2(s_, tmp)
+                        os.replace(tmp, d_)
+                    os.remove(s_)
+                    state["done"] += size
+            for d, _, _ in os.walk(a, topdown=False):
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    pass
+        else:
+            size = os.path.getsize(a)
+            tmp = b + ".ydmove"
+            shutil.copy2(a, tmp)
+            os.replace(tmp, b)
+            os.remove(a)
+            state["done"] += size
