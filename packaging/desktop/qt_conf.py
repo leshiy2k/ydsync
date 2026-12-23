@@ -1,19 +1,42 @@
 """CI: если Qt не находит свои плагины (PyInstaller: "Qt plugin directory ... does not exist"),
-кладёт qt.conf рядом с python.exe, указывающий на PyQt5/Qt5. Если всё в порядке, ничего не делает."""
+кладёт qt.conf туда, где Qt его читает (рядом с python.exe; на macOS ещё и в Contents/Resources
+приложения Python.app), указывая на PyQt5/Qt5. Если всё в порядке, ничего не делает."""
 import os
+import subprocess
 import sys
 
-from PyQt5 import QtCore, __file__ as pq_file
+CHECK = ("from PyQt5.QtCore import QLibraryInfo as L, QCoreApplication as A;"
+         "a=A([]);print(L.location(L.PluginsPath))")
 
-L = QtCore.QLibraryInfo
-plugins = L.location(L.PluginsPath)
-print("Qt", QtCore.QT_VERSION_STR, "PluginsPath:", plugins, "exists:", os.path.isdir(plugins))
-if not os.path.isdir(plugins):
-    qt = os.path.join(os.path.dirname(pq_file), "Qt5")
+
+def plugins_path():
+    r = subprocess.run([sys.executable, "-c", CHECK], capture_output=True, text=True)
+    return (r.stdout.strip().splitlines() or [""])[-1], r.stderr.strip()[-300:]
+
+
+import PyQt5  # noqa: E402
+
+p, err = plugins_path()
+print("PluginsPath:", p, "exists:", os.path.isdir(p), err)
+if not os.path.isdir(p):
+    qt = os.path.join(os.path.dirname(PyQt5.__file__), "Qt5")
     print("Qt5 dir:", qt, os.listdir(qt) if os.path.isdir(qt) else "нет")
     if os.path.isdir(os.path.join(qt, "plugins")):
-        conf = os.path.join(os.path.dirname(sys.executable), "qt.conf")
-        with open(conf, "w") as f:
-            f.write("[Paths]\nPrefix = %s\nBinaries = bin\nPlugins = plugins\nTranslations = translations\n" % qt.replace("\\", "/"))
-        print("написан", conf)
-        print("после: PluginsPath:", L.location(L.PluginsPath))
+        dirs = [os.path.dirname(sys.executable)]
+        if sys.platform == "darwin":
+            dirs.append(os.path.join(sys.prefix, "Resources", "Python.app", "Contents", "Resources"))
+            dirs.append(os.path.join(sys.prefix, "Resources", "Python.app", "Contents", "MacOS"))
+        # macOS: пакет lib/ вместо bin/, плагины и переводы по тем же именам
+        body = "[Paths]\nPrefix = %s\nPlugins = plugins\nTranslations = translations\nLibraries = lib\nBinaries = bin\n" % qt.replace("\\", "/")
+        for d in dirs:
+            if os.path.isdir(d):
+                try:
+                    with open(os.path.join(d, "qt.conf"), "w") as f:
+                        f.write(body)
+                    print("написан", os.path.join(d, "qt.conf"))
+                except OSError as e:
+                    print("не удалось", d, e)
+        p, err = plugins_path()
+        print("после: PluginsPath:", p, "exists:", os.path.isdir(p), err)
+        if not os.path.isdir(p):
+            sys.exit("Qt по-прежнему не видит плагины")

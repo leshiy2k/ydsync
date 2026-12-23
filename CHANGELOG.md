@@ -2,6 +2,10 @@
 
 Новое сверху. Версии до 0.7.0 не описаны.
 
+## 0.28.9
+
+- Сборка для macOS: `qt.conf` для Qt кладётся и в `Contents/Resources` приложения Python.app (там его читает Qt на macOS), результат проверяется отдельным процессом.
+
 ## 0.28.8
 
 - Сборка для Windows: перед PyInstaller скрипт `packaging/desktop/qt_conf.py` проверяет, что Qt видит свои плагины, и при необходимости кладёт `qt.conf` (иначе PyInstaller падал с «Qt plugin directory … does not exist»).
