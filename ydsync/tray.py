@@ -1070,11 +1070,12 @@ def main():
     app = QtWidgets.QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("ydsync")
+    app.setWindowIcon(make_icon("#2f80ed"))           # значок в заголовках всех окон (иначе серый по умолчанию)
     client = Client(load_conf())
     lock = QtCore.QLockFile(os.path.join(tempfile.gettempdir(), "ydsync-tray-%s.lock" % getpass.getuser()))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):                         # трей уже запущен: только открыть окно, если просили
-        if "--open" in sys.argv:
+        if "--minimized" not in sys.argv:
             open_app_window(client.conf["url"])
         return 0
     start_local_daemon(client)
@@ -1128,10 +1129,8 @@ def main():
     poller = Poller(client)
     poller.got.connect(on_status)
     poller.start()
-    if "--open" in sys.argv:
+    if "--minimized" not in sys.argv:                 # ярлык, запуск вручную, --open: открыть ydsync; автозапуск (--minimized): только значок в трее
         open_app_window(client.conf["url"])
-    elif "--minimized" not in sys.argv:
-        win.show()
     code = app.exec_()
     poller.stop()
     poller.wait(2000)
