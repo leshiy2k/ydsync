@@ -6,12 +6,18 @@ import subprocess
 import sys
 
 CHECK = ("from PyQt5.QtCore import QLibraryInfo as L, QCoreApplication as A;"
-         "a=A([]);print(L.location(L.PluginsPath))")
+         "a=A([]);print(L.location(L.PluginsPath));print(L.location(L.TranslationsPath))")
+
+
+def qt_paths():
+    r = subprocess.run([sys.executable, "-c", CHECK], capture_output=True, text=True)
+    out = r.stdout.strip().splitlines() + ["", ""]
+    return out[-2], out[-1], r.stderr.strip()[-300:]
 
 
 def plugins_path():
-    r = subprocess.run([sys.executable, "-c", CHECK], capture_output=True, text=True)
-    return (r.stdout.strip().splitlines() or [""])[-1], r.stderr.strip()[-300:]
+    a, _, err = qt_paths()
+    return a, err
 
 
 import PyQt5  # noqa: E402
@@ -37,6 +43,19 @@ if not os.path.isdir(p):
                 except OSError as e:
                     print("не удалось", d, e)
         p, err = plugins_path()
+        if not os.path.isdir(p):
+            # qt.conf не читается (macOS): создаём то место, куда Qt смотрит, симлинком на настоящие каталоги
+            pl, tr, _ = qt_paths()
+            for dst, name in ((pl, "plugins"), (tr, "translations")):
+                src = os.path.join(qt, name)
+                if dst and os.path.isdir(src) and not os.path.exists(dst):
+                    try:
+                        os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        os.symlink(src, dst)
+                        print("симлинк", dst, "->", src)
+                    except OSError as e:
+                        print("не удалось", dst, e)
+            p, err = plugins_path()
         print("после: PluginsPath:", p, "exists:", os.path.isdir(p), err)
         if not os.path.isdir(p):
             sys.exit("Qt по-прежнему не видит плагины")
