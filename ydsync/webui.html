@@ -173,7 +173,8 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <label class="meta"><input type="checkbox" id="emptydeep"> и в невыбранных папках облака (читает облако через API, может идти долго)</label>
     <label class="meta"><input type="checkbox" id="emptyexcl"> включая исключённые («−»)</label> <button id="emptydel" disabled>Удалить выбранные</button>
     <span class="meta" id="emptymsg"></span>
-    <div id="emptylist" class="list" style="margin-top:8px"></div></div></section>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-top:8px;padding:4px 12px" title="Клик: все → никто → прежний выбор («–») → все"><input type="checkbox" id="emptyall"><b>Отметить все</b> <span id="emptycnt"></span></label>
+    <div id="emptylist" class="list" style="margin-top:2px"></div></div></section>
   <section id="tab-trash" style="display:none"><div style="padding:8px 0">
     <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
     <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
@@ -1288,19 +1289,40 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("cl
 }));
 let emptyTimer = null;
 let emptyOff = new Set(), emptyShown = -1;                  // emptyOff: снятые галочки (переживают обновление списка)
+let emptyPaths = [], emptyCustom = null;                    // emptyCustom: последний выбор «вручную» (для состояния «–» у «Отметить все»)
+function emptyMaster() {
+  const m = $("emptyall"), n = emptyPaths.length, off = emptyPaths.filter(p => emptyOff.has(p)).length, on = n - off;
+  m.disabled = !n;
+  m.checked = n > 0 && off === 0;
+  m.indeterminate = on > 0 && off > 0;
+  $("emptycnt").textContent = n ? "Выбрано: " + on.toLocaleString("ru-RU") + " из " + n.toLocaleString("ru-RU") : "";
+  if (m.indeterminate) emptyCustom = new Set(emptyOff);     // запоминаем «ручной» выбор, чтобы вернуть его третьим состоянием
+}
+$("emptyall").addEventListener("click", () => {
+  const n = emptyPaths.length, off = emptyPaths.filter(p => emptyOff.has(p)).length;
+  let next;                                                 // все → никто → прежний выбор (если был) → все
+  if (off === 0) next = "none";
+  else if (off === n) next = emptyCustom && emptyCustom.size > 0 && emptyCustom.size < n ? "custom" : "all";
+  else next = "all";
+  emptyOff = next === "all" ? new Set() : next === "none" ? new Set(emptyPaths) : new Set(emptyCustom);
+  for (const cb of document.querySelectorAll("#emptylist input")) cb.checked = !emptyOff.has(cb.dataset.path);
+  emptyMaster();
+});
 function renderEmpty(items) {
   const box = $("emptylist");
   const sig = items.length + ":" + (items.length ? items[items.length - 1].path : "");
   if (sig === emptyShown) return;                           // список не изменился: не перерисовываем (сохраняется прокрутка)
   emptyShown = sig;
+  emptyPaths = items.map(it => it.path);
   box.innerHTML = "";
   for (const it of items) {
     const cb = h("input", {type: "checkbox"}); cb.checked = !emptyOff.has(it.path); cb.dataset.path = it.path;
-    cb.addEventListener("change", () => { if (cb.checked) emptyOff.delete(it.path); else emptyOff.add(it.path); });
+    cb.addEventListener("change", () => { if (cb.checked) emptyOff.delete(it.path); else emptyOff.add(it.path); emptyMaster(); });
     box.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:6px 12px"}, cb,
       h("span", {text: it.path + (it.nested ? " (+" + it.nested + " вложенных)" : "")}),
       h("span", {class: "meta", text: it.cloud ? (it.local ? "облако и устройство" : "облако") : "только устройство"})));
   }
+  emptyMaster();
 }
 async function loadEmpty() {
   const j = await api("/api/empty");
@@ -1323,7 +1345,7 @@ async function loadEmpty() {
 $("emptyscan").addEventListener("click", async () => {
   const deep = $("emptydeep").checked, excluded = deep && $("emptyexcl").checked;
   if (deep && !confirm("Поиск в невыбранных папках читает облако через API: по запросу на каждую папку (около 8–10 папок в секунду), для больших разделов это часы. Его можно остановить кнопкой «Остановить». Продолжить?")) return;
-  emptyOff = new Set(); emptyShown = -1;
+  emptyOff = new Set(); emptyCustom = null; emptyShown = -1;
   await api("/api/empty/scan", {deep, excluded}); loadEmpty();
 });
 $("emptystop").addEventListener("click", async () => { await api("/api/empty/stop", {}); loadEmpty(); });
