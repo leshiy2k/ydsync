@@ -10,7 +10,12 @@ for extra in ("ydsync.svg",):
     if os.path.exists(pth):
         data.append((pth, "."))
 hidden = ["ydsync._secret"] if os.path.exists(os.path.join(root, "ydsync", "_secret.py")) else []
-hidden += ["watchdog.observers"]
+hidden += ["watchdog.observers", "certifi"]
+try:                                                   # набор сертификатов для macOS (там системных Python не видит)
+    from PyInstaller.utils.hooks import collect_data_files
+    data += collect_data_files("certifi")
+except Exception:
+    pass
 win = sys.platform == "win32"
 mac = sys.platform == "darwin"
 
