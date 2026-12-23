@@ -573,10 +573,27 @@ class Uploader:
             by_dir.setdefault(posixpath.dirname(item[0]) or "/", []).append(item)
         keep, adopted = [], 0
         incl, seen, read_b, t_log, total = [], 0, 0, time.time(), len(new)
+        pend = []                                        # файлы, записанные в базу, но ещё не включённые в выбор
+        try:
+            return self._drop_already_in_cloud_loop(new, by_dir, keep, incl, pend, seen, read_b, t_log, total)
+        finally:
+            if pend:                                     # прервали или упали: не оставляем «скачанные, но не выбранные»
+                try:
+                    eng.sel.add_includes([x[1] for x in pend])
+                except Exception:
+                    log.exception("не удалось добавить принятые файлы в выбор")
+                eng.adopt_pending.difference_update(x[0] for x in pend)
+
+    def _drop_already_in_cloud_loop(self, new, by_dir, keep, incl, pend, seen, read_b, t_log, total):
+        eng = self.eng
+        from .engine import parse_ts
+        adopted = 0
         for d, items in by_dir.items():
             if len(incl) >= 2000:
                 eng.sel.add_includes(incl)               # пачками, а не по папке: запись в файл выбора дорогая
+                eng.adopt_pending.difference_update(x[0] for x in pend)
                 incl = []
+                pend.clear()
             if eng.interrupt.is_set():
                 keep += items
                 continue
@@ -616,13 +633,17 @@ class Uploader:
                         keep.append(item)
                         continue
                     eng.db.node_put_now((p, d, "file", c["md5"], c.get("size"), c.get("modified")))
+                    eng.adopt_pending.add(p)                 # до добавления в выбор очистка этот файл не трогает
                     eng.db.local_put(p, c["md5"], st.st_size, st.st_mtime)
                     incl.append(item[2] or p)
+                    pend.append((p, item[2] or p))
                     adopted += 1
                 except OSError:
                     keep.append(item)
         if incl:
             eng.sel.add_includes(incl)
+            eng.adopt_pending.difference_update(x[0] for x in pend)
+            pend.clear()
         if adopted:
             try:
                 eng.compact_selection()

@@ -240,6 +240,45 @@ class TestPartialFolder(Up):
         self.cycle()
         self.assertEqual(self.fake.files["/a/y.txt"], b"yyy-edited")
 
+    def test_adopted_file_not_deleted_by_cleanup_before_selected(self):
+        """Принятый с диска файл записан в базу, но ещё не добавлен в выбор: очистка не должна его удалять."""
+        self.cycle()
+        self.write("/zz/mine.txt", b"mine")
+        lp = self.lp("/zz/mine.txt")
+        self.eng.db.local_put("/zz/mine.txt", "x", 4, os.stat(lp).st_mtime)
+        self.eng.adopt_pending.add("/zz/mine.txt")
+        self.eng.cleanup(force=True)
+        self.assertTrue(os.path.exists(lp))
+        self.eng.adopt_pending.clear()
+        self.eng.cleanup(force=True)                       # без защиты это обычное удаление невыбранного
+        self.assertFalse(os.path.exists(lp))
+
+    def test_adopt_failure_midway_still_selects_adopted(self):
+        """Ошибка на второй папке не оставляет первую «скачанной, но не выбранной»."""
+        self.fake.put("/d1/a.txt", b"aaa")
+        self.fake.put("/d2/b.txt", b"bbb")
+        self.write("/d1/a.txt", b"aaa")
+        self.write("/d2/b.txt", b"bbb")
+        real = self.eng.api.list_dir
+        calls = []
+
+        def flaky(d, *a, **k):
+            calls.append(d)
+            if len(calls) == 2:
+                raise ApiError("boom", 401)
+            return real(d, *a, **k)
+        self.eng.api.list_dir = flaky
+        items = [("/d1/a.txt", os.path.join(self.m, "d1", "a.txt"), None),
+                 ("/d2/b.txt", os.path.join(self.m, "d2", "b.txt"), None)]
+        try:
+            self.eng.up._drop_already_in_cloud(items)
+        except ApiError:
+            pass
+        finally:
+            self.eng.api.list_dir = real
+        self.assertEqual(self.eng.adopt_pending, set())
+        self.assertIn("+ /d1/a.txt", open(self.sel_path).read())
+
     def test_excluded_not_uploaded(self):
         self.rules("+ /a/x.txt\n- /a/skip\n")
         self.write("/a/skip/s.txt", b"s")

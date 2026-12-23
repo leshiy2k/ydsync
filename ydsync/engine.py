@@ -117,6 +117,7 @@ class Engine:
         self.interrupt = threading.Event()
         self._ev_pruned = 0.0
         self._adopt = [0, 0, 0, time.time()]      # проверено, принято, байт прочитано, время последней строки
+        self.adopt_pending = set()     # файлы, принятые с диска, но ещё не добавленные в выбор: очистка их не трогает
         self.dl_feed = False           # идёт потоковая загрузка во время обхода
         self.scan_cur = {}             # поток обхода -> папка, которую он читает
         self.dl_threads = []
@@ -1485,7 +1486,8 @@ class Engine:
     # ---------- очистка ----------
     def cleanup_now(self, p):
         """Снят выбор с p: убираем локальные копии сразу, не дожидаясь конца текущего (долгого) цикла."""
-        victims = [r["path"] for r in self.db.local_in_subtree(p) if not self.wanted(r["path"])]
+        victims = [r["path"] for r in self.db.local_in_subtree(p)
+                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending]
         self.db.dlq_del_subtree(p)
         self.db.fail_del_subtree(p)
         if not victims:
@@ -1499,7 +1501,8 @@ class Engine:
         return len(victims)
 
     def cleanup(self, force=False):
-        victims = [r["path"] for r in self.db.iter_local() if not self.wanted(r["path"])]
+        victims = [r["path"] for r in self.db.iter_local()
+                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending]
         force = force or self.force_once
         self.blocked_delete = 0
         if len(victims) > self.cfg["max_delete"] and not force:
