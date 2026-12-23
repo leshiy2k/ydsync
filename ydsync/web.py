@@ -362,6 +362,7 @@ class App:
         items = items + self.local_only(path, items)
         pre = self._prefetch([posixpath.join(path, it["name"]) for it in items])
         out = [self.entry(path, it, pre=pre) for it in items]
+        out = [e for e in out if e["name"] not in ("", ".", "..") and "/" not in e["name"] and norm(e["path"]) != norm(path)]       # пустое имя/"." давало путь самой папки и зацикливало дерево
         out.sort(key=lambda e: (e["type"] != "dir", e["name"].casefold()))
         return {"path": path, "source": src, "items": out}
 

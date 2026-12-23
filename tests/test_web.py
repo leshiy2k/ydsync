@@ -726,3 +726,15 @@ class TestClearAll(TestWeb):
         self.post("/api/trash/clear", {"confirm": "ОЧИСТИТЬ"})
         self.assertEqual(self._wait("/api/trash/clear")["state"], "готово")
         self.assertEqual(called, [1])
+
+
+class TestTreeSelfPath(TestWeb):
+    def test_item_with_empty_name_is_dropped(self):
+        orig = self.app.listing
+        self.app.listing = lambda p: ([{"name": "", "type": "dir"}, {"name": ".", "type": "dir"},
+                                       {"name": "ok", "type": "dir"}], "cloud")
+        try:
+            names = [e["name"] for e in self.get("/api/tree?path=/a")["items"]]
+        finally:
+            self.app.listing = orig
+        self.assertEqual(names, ["ok"])

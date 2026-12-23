@@ -466,7 +466,10 @@ function dropHandlers(el, path) {
 let treeShown = null, arShown = null;
 function renderTree() {
   const T = $("tree"); const keep = T.scrollTop; T.innerHTML = "";
+  const chain = new Set();                         // защита от зацикливания: путь не должен повторяться в ветке
   const add = (p, name, e, depth) => {
+    if (chain.has(p) || depth > 60) return;
+    chain.add(p);
     const isOpen = openSet.has(p);
     const ar = h("span", {class: "ar", text: isOpen ? "▾" : "▸"});
     ar.addEventListener("click", async ev => {
@@ -482,6 +485,7 @@ function renderTree() {
     if (e) row.addEventListener("contextmenu", ev => { ev.preventDefault(); showMenu(ev.clientX, ev.clientY, [e]); });
     T.append(row);
     if (isOpen && kids[p]) for (const k of kids[p]) add(k.path, k.name, k, depth + 1);
+    chain.delete(p);
   };
   add("/", "Яндекс.Диск", null, 0);
   T.scrollTop = keep;
