@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -110,6 +111,19 @@ def open_app_window(url):
         except OSError:
             continue
     return QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+
+
+def tlog(msg):
+    """Журнал трея (app_dir()/tray.log) для диагностики на машинах без консоли."""
+    try:
+        os.makedirs(app_dir(), exist_ok=True)
+        lp = os.path.join(app_dir(), "tray.log")
+        if os.path.exists(lp) and os.path.getsize(lp) > 200000:
+            os.replace(lp, lp + ".1")
+        with open(lp, "a", encoding="utf-8") as f:
+            f.write("%s pid=%d %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), msg))
+    except OSError:
+        pass
 
 
 DEFAULT = {"url": "http://127.0.0.1:8384", "user": "admin", "password": ""}
@@ -1072,9 +1086,12 @@ def main():
     app.setApplicationName("ydsync")
     app.setWindowIcon(make_icon("#2f80ed"))           # значок в заголовках всех окон (иначе серый по умолчанию)
     client = Client(load_conf())
+    tlog("запуск %s, Qt %s, трей доступен: %s" % (" ".join(sys.argv[1:]) or "(без параметров)", QtCore.QT_VERSION_STR,
+                                                   QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()))
     lock = QtCore.QLockFile(os.path.join(tempfile.gettempdir(), "ydsync-tray-%s.lock" % getpass.getuser()))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):                         # трей уже запущен: только открыть окно, если просили
+        tlog("трей уже запущен (замок %s), второй экземпляр завершается" % lock.fileName())
         if "--minimized" not in sys.argv and "--status" not in sys.argv:
             open_app_window(client.conf["url"])
         return 0
@@ -1115,6 +1132,7 @@ def main():
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: act_web.trigger() if r == QtWidgets.QSystemTrayIcon.Trigger else None)
     tray.show()
+    tlog("значок показан: visible=%s" % tray.isVisible())
 
     last = [None]
 
