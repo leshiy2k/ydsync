@@ -43,6 +43,8 @@ Name: "{userstartmenu}\ydsync"; Filename: "{app}\ydsync-tray.exe"
 Filename: "{app}\ydsync.exe"; Parameters: "autostart on"; Flags: runhidden; StatusMsg: "Настройка автозапуска…"
 Filename: "schtasks"; Parameters: "/Run /TN ydsync"; Flags: runhidden; StatusMsg: "Запуск демона…"
 Filename: "{app}\ydsync-tray.exe"; Parameters: "--open"; Description: "Открыть ydsync"; Flags: nowait postinstall skipifsilent
+; тихая установка (автообновление): установщик закрыл значок в трее, возвращаем его без открытия окна
+Filename: "{app}\ydsync-tray.exe"; Parameters: "--minimized"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{app}\ydsync.exe"; Parameters: "autostart off"; Flags: runhidden; RunOnceId: "ydsync-autostart-off"
