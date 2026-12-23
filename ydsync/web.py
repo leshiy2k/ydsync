@@ -298,27 +298,44 @@ class App:
         return out
 
     # ---------- пустые папки ----------
+    def _empty_alive(self, items):
+        """Без папок, уже удалённых во время поиска (и без всего, что лежало внутри них)."""
+        gone = getattr(self, "empty_deleted", None)
+        if not gone:
+            return list(items)
+        return [i for i in items if not any(i["path"] == g or i["path"].startswith(g + "/") for g in gone)]
+
     def empty_view(self):
         st = self.empty_state
         pg = st.get("progress")
         if st.get("state") == "running" and pg:
             pg["sec"] = int(time.time() - pg.get("t0", time.time()))
             from . import empty
-            found = list(pg.get("items", ()))
+            found = self._empty_alive(pg.get("items", ()))
             # найденное по ходу поиска (самые верхние папки; список может ещё дополниться и укрупниться)
             return {"state": "running", "items": empty.merge(found[:20000], [])[:3000], "found": len(found),
                     "progress": {k: v for k, v in pg.items() if k != "items"}}
         return st
 
     def empty_stop(self):
+        """Остановить поиск сразу: показываем найденное к этому моменту, не дожидаясь, пока фоновый поток дочитает
+        текущий запрос к облаку (он может долго ждать лимит запросов); его итог после остановки отбрасывается."""
         ev = getattr(self, "empty_stop_ev", None)
-        if ev is not None:
-            ev.set()
+        if ev is None:
+            return
+        ev.set()
+        st = self.empty_state
+        if st.get("state") == "running":
+            from . import empty
+            found = self._empty_alive((st.get("progress") or {}).get("items") or [])
+            self.empty_state = {"state": "done", "items": empty.merge(found, []), "at": time.time(), "partial": True}
+            log.info("поиск пустых папок остановлен пользователем, найдено: %d", len(self.empty_state["items"]))
 
     def empty_scan(self, deep=False, excluded=False):
         if self.empty_state.get("state") == "running":
             return
         pg = {"phase": "старт", "n": 0, "t0": time.time()}
+        self.empty_deleted = set()
         self.empty_state = {"state": "running", "items": [], "progress": pg}
         self.empty_stop_ev = stop = threading.Event()
 
@@ -331,10 +348,14 @@ class App:
                     live, done = empty.find_live(self.eng, pg, stop, include_excluded=excluded)
                     items = empty.merge(items, live)
                     partial = not done
-                self.empty_state = {"state": "done", "items": items, "at": time.time(), "partial": partial}
+                if stop.is_set():
+                    return                          # остановлено пользователем: итог уже выставлен в empty_stop
+                self.empty_state = {"state": "done", "items": self._empty_alive(items), "at": time.time(),
+                                    "partial": partial}
             except Exception as e:
                 log.warning("поиск пустых папок: %s", e)
-                self.empty_state = {"state": "error", "items": [], "error": str(e)}
+                if not stop.is_set():
+                    self.empty_state = {"state": "error", "items": [], "error": str(e)}
         threading.Thread(target=job, daemon=True).start()
 
     def empty_delete(self, paths):
@@ -342,6 +363,8 @@ class App:
         res = empty.delete(self.eng, paths)
         gone = {r["path"] for r in res if r["ok"]}
         st = self.empty_state
+        if st.get("state") == "running":                 # удаление во время поиска: поиск не прерываем
+            self.empty_deleted = getattr(self, "empty_deleted", set()) | gone
         st["items"] = [i for i in st.get("items", []) if i["path"] not in gone]
         self.cache.clear()
         return {"results": res}

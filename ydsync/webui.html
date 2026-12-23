@@ -1333,7 +1333,7 @@ async function loadEmpty() {
     $("emptymsg").textContent = "Идёт поиск: " + (g.phase || "") + (g.n ? ", обработано " + g.n.toLocaleString("ru-RU") : "") + (g.sec != null ? " (" + g.sec + " с)" : "") +
       (j.found ? ". Найдено пока: " + j.found.toLocaleString("ru-RU") : "");
     renderEmpty(j.items || []);
-    $("emptydel").disabled = true;                          // удалять можно, когда поиск закончен
+    $("emptydel").disabled = !(j.items || []).length;       // удалять можно и во время поиска: он не прерывается
     emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1500);
     return;
   }

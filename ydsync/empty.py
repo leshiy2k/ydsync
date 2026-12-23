@@ -182,6 +182,8 @@ def find_live(eng, progress=None, stop=None, include_excluded=False):
             return True                                  # папки уже нет или не прочитать: пустой не объявляем
         has = False
         for it in items:
+            if stop is not None and stop.is_set():
+                raise _Stopped()
             if it["type"] == "file":
                 has = True
                 continue

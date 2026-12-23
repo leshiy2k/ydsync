@@ -260,6 +260,46 @@ class TestEmptyProgress(TestWeb):
         self.assertIn("items", r)
 
 
+class TestEmptyStop(TestWeb):
+    def test_stop_returns_immediately_even_if_cloud_request_hangs(self):
+        gate = threading.Event()
+        real = self.eng.api.list_dir
+
+        def slow(path, *a, **k):
+            gate.wait(5)                                   # «зависший» запрос к облаку
+            return real(path, *a, **k)
+        self.eng.api.list_dir = slow
+        try:
+            self.app.empty_scan(deep=True)
+            for _ in range(100):
+                if (self.app.empty_state.get("progress") or {}).get("phase", "").startswith("облако"):
+                    break
+                time.sleep(0.05)
+            t0 = time.time()
+            self.app.empty_stop()
+            self.assertLess(time.time() - t0, 1.0)
+            v = self.app.empty_view()
+            self.assertEqual(v["state"], "done")
+            self.assertTrue(v.get("partial"))
+            gate.set()
+            time.sleep(0.5)
+            self.assertEqual(self.app.empty_view()["state"], "done")   # поздний итог потока не затирает остановку
+        finally:
+            gate.set()
+            self.eng.api.list_dir = real
+
+
+class TestEmptyDeleteWhileRunning(TestWeb):
+    def test_deleted_during_scan_do_not_reappear(self):
+        items = [{"path": "/a", "cloud": True, "local": False}, {"path": "/a/b", "cloud": True, "local": False},
+                 {"path": "/c", "cloud": True, "local": False}]
+        self.app.empty_deleted = {"/a"}
+        self.app.empty_state = {"state": "running", "items": [], "progress": {"phase": "x", "n": 0, "t0": time.time(),
+                                                                              "items": items}}
+        v = self.app.empty_view()
+        self.assertEqual([i["path"] for i in v["items"]], ["/c"])        # /a и вложенная /a/b не вернулись
+
+
 class TestArchiveCleanNow(TestWeb):
     def test_clean_now_dry_and_real(self):
         root = self.cfg["archive_root"]
