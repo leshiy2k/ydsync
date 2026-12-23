@@ -965,7 +965,7 @@ class App:
         active.sort(key=lambda a: -a["age"])
         st = self.api.stats
         return {
-            "version": __version__, "boot": BOOT, "disk_version": self.disk_version(), "phase": eng.phase,
+            "version": __version__, "boot": BOOT, "disk_version": self.disk_version(), "phase": eng.phase, "halted": eng.halted,
             "speed_bps": (eng.bytes_done - b0) / dt if len(sp) > 1 else 0.0,
             "files_per_s": (eng.files_done - f0) / dt if len(sp) > 1 else 0.0,
             "limit_rps": round(self.api.limiter.rate, 1),
@@ -1244,6 +1244,10 @@ def make_handler(app, user, password):
                 elif path == "/api/update/install":
                     ok, msg = app.upd.install()
                     return self._send(200 if ok else 400, {"ok": ok, "msg": msg})
+                elif path == "/api/halt":
+                    app.eng.halt(True)
+                elif path == "/api/resume":
+                    app.eng.halt(False)
                 elif path == "/api/restart":
                     self._send(200, {"ok": True})
                     log.warning("веб: перезапуск по запросу")

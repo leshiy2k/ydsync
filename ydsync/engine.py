@@ -131,6 +131,11 @@ class Engine:
         self.active = {}
         self.up_busy = set()            # пути, которые прямо сейчас отправляются в облако (чтобы не начать вторую отправку)
         self.paused = False
+        self.halted = False            # аварийная остановка («Остановить демон!»): ничего не удаляем, не качаем, не выгружаем
+        try:
+            self.halted = self.db.meta_get("halted") == "1"
+        except Exception:
+            pass
         self.in_cycle = False
         self.move_state = None
         self.up_files = 0
@@ -469,7 +474,7 @@ class Engine:
 
     def _refresh_upload(self, dirs):
         """Папку открыли: заодно проверяем её на устройстве (новое/изменённое/удалённое) и отправляем в выгрузку."""
-        if not self.cfg.get("upload_enabled") or self.paused or self.fatal or self.interrupt.is_set():
+        if not self.cfg.get("upload_enabled") or self.paused or self.halted or self.fatal or self.interrupt.is_set():
             return
         if not self.up.run_lock.acquire(False):
             return                                      # выгрузка уже идёт: эту папку проверит она сама
@@ -481,6 +486,15 @@ class Engine:
             log.exception("проверка папки на устройстве")
         finally:
             self.up.run_lock.release()
+
+    def halt(self, on=True):
+        """Аварийная остановка: прервать текущий цикл и до команды «Продолжить» ничего не менять (флаг хранится в базе,
+        поэтому остановка переживает перезапуск демона)."""
+        self.halted = bool(on)
+        self.db.meta_set("halted", "1" if on else "0")
+        log.warning("демон %s по команде пользователя", "ОСТАНОВЛЕН" if on else "продолжает работу")
+        self.interrupt.set()
+        self.wake.set()
 
     def request_cycle(self, full=False):
         """Попросить демон немедленно начать новый цикл (после смены выбора, закрепления и т.п.)."""
@@ -647,6 +661,8 @@ class Engine:
         """Убрать локальную копию файла по политике delete / archive / keep."""
         if self.dry:
             log.info("[dry-run] %s: %s (%s)", policy, p, reason)
+            return
+        if self.halted:
             return
         lp = self.local_path(p)
         if policy == "keep" and os.path.isfile(lp):
@@ -1496,6 +1512,8 @@ class Engine:
             log.warning("снят выбор с %s: %d файлов больше max_delete, жду подтверждения при очистке", p, len(victims))
             return 0
         for v in victims:
+            if self.halted:
+                break
             self.dispose_local(v, self.cfg["on_unselect"], "снят выбор")
         log.info("снят выбор с %s: убрано с устройства файлов: %d (%s)", p, len(victims), self.cfg["on_unselect"])
         return len(victims)
@@ -1513,6 +1531,8 @@ class Engine:
             return 0
         self.force_once = False
         for p in victims:
+            if self.halted:
+                break
             self.dispose_local(p, self.cfg["on_unselect"], "снят выбор")
         return len(victims)
 
@@ -1736,14 +1756,14 @@ class Engine:
     def maybe_trash(self):
         """Корзина читается в отдельном потоке: долгое чтение не задерживает циклы и задания «Скачать»."""
         mins = self.cfg.get("trash_poll_minutes", 60)
-        if self.trash_ready and not self.paused:
+        if self.trash_ready and not self.paused and not self.halted:
             with self.stat_lock:
                 ready, self.trash_ready = self.trash_ready, []
             try:
                 self.trash_apply(ready)
             except Exception:
                 log.exception("применение корзины")
-        if not mins or self.dry or self.paused or self.trash_busy or self.need_login or time.time() - self.last_trash < mins * 60:
+        if not mins or self.dry or self.paused or self.halted or self.trash_busy or self.need_login or time.time() - self.last_trash < mins * 60:
             return
         self.trash_busy = True
         self.last_trash = time.time()
@@ -1836,8 +1856,8 @@ class Engine:
         while True:
             self.wake.clear()
             self.interrupt.clear()
-            while self.paused:              # идёт перенос папки зеркала
-                self.phase = "перенос папки"
+            while self.paused or self.halted:   # перенос папки зеркала или аварийная остановка
+                self.phase = "ОСТАНОВЛЕН пользователем" if self.halted else "перенос папки"
                 self.wake.wait(1)
                 self.wake.clear()
             self.phase = "проверка"

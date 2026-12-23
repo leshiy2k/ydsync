@@ -1054,8 +1054,12 @@ class Main(QtWidgets.QWidget):
             errs.append("К выгрузке в облако %d файлов: подтверди в веб-интерфейсе (лимит защиты)" % up["blocked_upload"])
         if up.get("blocked_delete"):
             errs.append("На устройстве пропало %d файлов: решение об удалении в облаке за тобой, открой веб-интерфейс" % up["blocked_delete"])
+        if s.get("halted"):
+            errs.insert(0, "ДЕМОН ОСТАНОВЛЕН: ничего не удаляется и не синхронизируется (меню трея → «Продолжить»)")
         self.l_err.setText("\n".join(errs))
-        if errs:
+        if s.get("halted"):
+            self.state = ("#c0392b", "ydsync: ОСТАНОВЛЕН пользователем")
+        elif errs:
             self.state = ("#c0392b", "ydsync: требуется внимание")
         elif speed > 1 or s["active_n"]:
             self.state = ("#2b6cff", "ydsync: загрузка %s/с" % fmt(speed))
@@ -1111,6 +1115,7 @@ def main():
     act_conn = menu.addAction("Подключение к демону…")
     act_upd = menu.addAction("Проверить обновление")
     act_restart = menu.addAction("Перезапустить демон")
+    act_halt = menu.addAction("⛔ Остановить демон!")
     menu.addSeparator()
     act_quit = menu.addAction("Выход")
     act_show.triggered.connect(lambda: (win.show(), win.raise_(), win.activateWindow()))
@@ -1128,6 +1133,14 @@ def main():
         elif win.l_err.text():
             tray.showMessage("ydsync", win.l_err.text(), QtWidgets.QSystemTrayIcon.Warning, 8000)
     act_restart.triggered.connect(do_restart)
+    halted = [False]
+
+    def do_halt():
+        try:                                          # без подтверждения: кнопка нужна, когда дорога каждая секунда
+            client.call("/api/resume" if halted[0] else "/api/halt", {})
+        except Exception as e:
+            tray.showMessage("ydsync", "Не удалось передать команду демону: %s" % e, QtWidgets.QSystemTrayIcon.Warning, 8000)
+    act_halt.triggered.connect(do_halt)
     act_quit.triggered.connect(app.quit)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: act_web.trigger() if r == QtWidgets.QSystemTrayIcon.Trigger else None)
@@ -1138,6 +1151,10 @@ def main():
 
     def on_status(s, err):
         win.update_status(s, err)
+        h = bool(s and s.get("halted"))
+        if h != halted[0]:
+            halted[0] = h
+            act_halt.setText("▶ Продолжить работу демона" if h else "⛔ Остановить демон!")
         color, tip = win.state
         if color != last[0]:
             tray.setIcon(make_icon(color))

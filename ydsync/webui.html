@@ -21,6 +21,7 @@ button{font:inherit;border:1px solid var(--line);background:var(--card);color:va
 button:hover{border-color:var(--acc)}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 button.danger{border-color:#c0392b;color:#c0392b}
+button.halted{background:#c0392b;color:#fff;border-color:#c0392b;font-weight:600}
 .sp{flex:1}
 nav.tabs{display:flex;gap:4px;padding:6px 14px 0;position:sticky;top:var(--hh,0px);z-index:4;background:var(--bg);border-bottom:1px solid var(--line)}
 nav.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 10px;color:var(--mut)}
@@ -109,6 +110,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <span class="chip" id="phase"></span>
     <span class="chip" id="speed"></span>
     <span class="sp"></span>
+    <button id="halt" class="danger" title="Мгновенно прервать всё: ничего не удаляется, не скачивается и не выгружается, пока не нажмёшь «Продолжить»">⛔ Остановить демон!</button>
     <button id="rescan" title="Полный обход выбранных папок прямо сейчас">Обновить сейчас</button>
   </div>
   <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a></div>
@@ -287,6 +289,12 @@ async function checkUpdate() {
   refreshStatus();
 }
 $("ver").addEventListener("click", checkUpdate);
+$("halt").addEventListener("click", async () => {
+  const on = !window.isHalted;
+  if (!on && !confirm("Продолжить работу демона? Синхронизация, загрузка и удаления возобновятся.")) return;
+  try { await api(on ? "/api/halt" : "/api/resume", {}); } catch (x) { alert("Не удалось: " + (x.message || x)); }
+  refreshStatus();
+});
 $("setupd").addEventListener("click", checkUpdate);
 async function refreshStatus() {
   let s;
@@ -299,6 +307,10 @@ async function refreshStatus() {
     if (!window.pageVer) window.pageVer = s.version;
     else if (window.pageVer !== s.version) { location.reload(); return; }
   }
+  const hb = $("halt");
+  hb.textContent = s.halted ? "▶ Продолжить работу демона" : "⛔ Остановить демон!";
+  hb.classList.toggle("halted", !!s.halted); hb.classList.toggle("danger", !s.halted);
+  window.isHalted = !!s.halted;
   $("phase").innerHTML = ""; $("phase").append("Состояние: ", h("b", {text: s.phase}), s.trash_busy ? " · читаю корзину в фоне" : "");
   $("speed").textContent = s.speed_bps > 1 ? fmt(s.speed_bps) + "/с · " + s.files_per_s.toFixed(1) + " файлов/с · лимит " + s.limit_rps + " запр/с" : "";
   $("scaninfo").textContent = (s.phase || "").startsWith("обход") && s.scan_dirs && s.scan_dirs.length

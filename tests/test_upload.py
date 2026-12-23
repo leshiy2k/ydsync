@@ -2151,3 +2151,19 @@ class TestSkipSync(unittest.TestCase):
             self.assertTrue(skip_name(n), n)
         self.assertFalse(skip_name("sync"))
         self.assertFalse(skip_name("my.sync.txt"))
+
+
+class TestHalt(Up):
+    def test_halt_blocks_cleanup_and_persists(self):
+        self.cycle()
+        self.write("/zz/mine.txt", b"mine")
+        self.eng.db.local_put("/zz/mine.txt", "x", 4, os.stat(self.lp("/zz/mine.txt")).st_mtime)
+        self.eng.halt(True)
+        self.eng.cleanup(force=True)
+        self.eng.cleanup_now("/zz")
+        self.assertTrue(os.path.exists(self.lp("/zz/mine.txt")))        # при остановке ничего не удаляется
+        self.assertEqual(self.eng.db.meta_get("halted"), "1")
+        self.eng.halt(False)
+        self.assertEqual(self.eng.db.meta_get("halted"), "0")
+        self.eng.cleanup(force=True)
+        self.assertFalse(os.path.exists(self.lp("/zz/mine.txt")))

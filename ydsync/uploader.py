@@ -830,7 +830,7 @@ class Uploader:
     def do_deletes(self, paths):
         eng = self.eng
         for p in paths:
-            if eng.interrupt.is_set():
+            if eng.interrupt.is_set() or eng.halted:
                 break
             try:
                 eng.api.trash(p)
