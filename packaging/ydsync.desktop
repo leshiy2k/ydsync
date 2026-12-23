@@ -16,4 +16,4 @@ Exec=xdg-open https://disk.yandex.ru/client/disk
 
 [Desktop Action Status]
 Name=Окно состояния
-Exec=ydsync-tray
+Exec=ydsync-tray --status

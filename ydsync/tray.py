@@ -1075,7 +1075,7 @@ def main():
     lock = QtCore.QLockFile(os.path.join(tempfile.gettempdir(), "ydsync-tray-%s.lock" % getpass.getuser()))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):                         # трей уже запущен: только открыть окно, если просили
-        if "--minimized" not in sys.argv:
+        if "--minimized" not in sys.argv and "--status" not in sys.argv:
             open_app_window(client.conf["url"])
         return 0
     start_local_daemon(client)
@@ -1129,7 +1129,9 @@ def main():
     poller = Poller(client)
     poller.got.connect(on_status)
     poller.start()
-    if "--minimized" not in sys.argv:                 # ярлык, запуск вручную, --open: открыть ydsync; автозапуск (--minimized): только значок в трее
+    if "--status" in sys.argv:
+        win.show()
+    elif "--minimized" not in sys.argv:               # ярлык, запуск вручную, --open: открыть ydsync; автозапуск (--minimized): только значок в трее
         open_app_window(client.conf["url"])
     code = app.exec_()
     poller.stop()
