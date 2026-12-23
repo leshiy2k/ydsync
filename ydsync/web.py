@@ -606,10 +606,27 @@ class App:
         self.eng.request_cycle()
 
     # ---------- выбор папки на машине, где работает демон ----------
+    DRIVES = "::drives"
+
+    def fs_drives(self):
+        """Windows: список дисков (виртуальный корень обзора папок)."""
+        import string
+        dirs = [c + ":\\" for c in string.ascii_uppercase if os.path.isdir(c + ":\\")]
+        return {"path": "Компьютер", "parent": None, "dirs": dirs, "abs": True, "windows": True,
+                "home": os.path.expanduser("~"), "writable": False}
+
     def fs_list(self, path):
+        win = os.name == "nt"
+        if win and path in (self.DRIVES, "Компьютер"):
+            return self.fs_drives()
         p = os.path.abspath(os.path.expanduser(path or "~"))
-        while p != "/" and not os.path.isdir(p):
-            p = os.path.dirname(p)
+        while not os.path.isdir(p):
+            up = os.path.dirname(p)
+            if up == p:                                  # дошли до корня (несуществующий диск и т.п.)
+                if win:
+                    return self.fs_drives()
+                break
+            p = up
         dirs = []
         try:
             for e in os.scandir(p):
@@ -621,12 +638,14 @@ class App:
         except OSError:
             pass
         dirs.sort(key=str.lower)
-        return {"path": p, "parent": os.path.dirname(p) if p != "/" else None, "dirs": dirs,
+        up = os.path.dirname(p)
+        parent = up if up != p else (self.DRIVES if win else None)      # корень диска Windows -> список дисков
+        return {"path": p, "parent": parent, "dirs": dirs, "windows": win,
                 "home": os.path.expanduser("~"), "writable": os.access(p, os.W_OK)}
 
     def fs_mkdir(self, parent, name):
         name = name.strip()
-        if not name or "/" in name or name in (".", ".."):
+        if not name or "/" in name or "\\" in name or name in (".", "..") or (os.name == "nt" and any(c in name for c in ':*?"<>|')):
             raise ValueError("недопустимое имя папки")
         p = os.path.join(os.path.abspath(os.path.expanduser(parent)), name)
         os.makedirs(p, exist_ok=True)

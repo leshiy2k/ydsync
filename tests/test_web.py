@@ -738,3 +738,22 @@ class TestTreeSelfPath(TestWeb):
         finally:
             self.app.listing = orig
         self.assertEqual(names, ["ok"])
+
+
+class TestFsWindows(TestWeb):
+    def test_drives_listing_and_rejects_backslash_name(self):
+        real = os.path.isdir
+        os.path.isdir = lambda p: p in ("C:\\", "D:\\") or real(p)
+        try:
+            d = self.app.fs_drives()
+        finally:
+            os.path.isdir = real
+        self.assertEqual(d["dirs"], ["C:\\", "D:\\"])
+        self.assertTrue(d["abs"] and not d["writable"] and d["parent"] is None)
+        with self.assertRaises(ValueError):
+            self.app.fs_mkdir("/tmp", "a\\b")
+
+    def test_fs_list_linux_unchanged(self):
+        r = self.app.fs_list("/")
+        self.assertIsNone(r["parent"])
+        self.assertFalse(r["windows"])

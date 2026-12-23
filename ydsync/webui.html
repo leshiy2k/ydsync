@@ -208,7 +208,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
   <div style="position:absolute;left:50%;top:6vh;transform:translateX(-50%);width:min(640px,96vw);max-height:86vh;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px">
     <b id="fstitle">Выбор папки</b>
     <div style="display:flex;gap:6px;margin:8px 0">
-      <button id="fsup" title="Вверх">↑</button><button id="fshome" title="Домашняя папка">🏠</button>
+      <button id="fsup" title="Вверх">↑</button><button id="fshome" title="Домашняя папка">🏠</button><button id="fsdrv" title="Диски" style="display:none">💽</button>
       <input id="fspath" style="flex:1" spellcheck="false"><button id="fsgo">Перейти</button><button id="fsnew">+ Папка</button></div>
     <div id="fslist" class="xlist" style="flex:1;overflow:auto;min-height:200px;max-height:48vh"></div>
     <label id="fsinlab" style="margin:8px 0 2px;display:none"><input type="checkbox" id="fsin"> Создать YandexDisk внутри</label>
@@ -1333,12 +1333,15 @@ function layoutSticky() {
 if (window.ResizeObserver) { const ro = new ResizeObserver(layoutSticky); for (const el of document.querySelectorAll("header, nav.tabs, #tab-tree .xtool")) ro.observe(el); }
 window.addEventListener("resize", layoutSticky); layoutSticky();
 let fsCur = null, fsDone = null, fsInside = false;
-const fsResult = () => fsCur ? (fsInside && $("fsin").checked ? fsCur.path.replace(/\/$/, "") + "/YandexDisk" : fsCur.path) : "";
+const fsSep = p => p.includes("\\") ? "\\" : "/";
+const fsJoin = (p, n) => p.endsWith(fsSep(p)) ? p + n : p + fsSep(p) + n;
+const fsResult = () => fsCur ? (fsInside && $("fsin").checked ? fsJoin(fsCur.path, "YandexDisk") : fsCur.path) : "";
 function fsRender() {
   $("fspath").value = fsCur.path;
   const L = $("fslist"); L.innerHTML = "";
-  for (const d of fsCur.dirs) L.append(h("div", {class: "xr", text: "📁 " + d, style: "cursor:pointer;padding:3px 6px",
-    on: {click: () => fsLoad(fsCur.path.replace(/\/$/, "") + "/" + d)}}));
+  $("fsdrv").style.display = fsCur.windows ? "" : "none";
+  for (const d of fsCur.dirs) L.append(h("div", {class: "xr", text: (fsCur.abs ? "💽 " : "📁 ") + d, style: "cursor:pointer;padding:3px 6px",
+    on: {click: () => fsLoad(fsCur.abs ? d : fsJoin(fsCur.path, d))}}));
   if (!fsCur.dirs.length) L.append(h("div", {class: "meta", text: "Вложенных папок нет"}));
   $("fsres").textContent = "Будет выбрано: " + fsResult() + (fsCur.writable ? "" : "  (нет прав на запись в эту папку)");
   $("fsok").disabled = !fsCur.writable;
@@ -1351,9 +1354,9 @@ function pickFolder(f, inp) {
   fsInside = f.key === "mirror_root";
   $("fsinlab").style.display = fsInside ? "" : "none";
   let start = inp.value || "";
-  const m = start.match(/^(.*)\/YandexDisk\/?$/);
+  const m = start.match(/^(.*)[\\\/]YandexDisk[\\\/]?$/);
   $("fsin").checked = fsInside && !!m;
-  if (m) start = m[1] || "/";
+  if (m) start = /^[A-Za-z]:$/.test(m[1]) ? m[1] + "\\" : (m[1] || "/");
   $("fstitle").textContent = "Выбор папки: " + f.label;
   fsDone = v => { inp.value = v; };
   $("fsbox").style.display = "";
@@ -1361,6 +1364,7 @@ function pickFolder(f, inp) {
 }
 $("fsup").addEventListener("click", () => fsCur && fsCur.parent && fsLoad(fsCur.parent));
 $("fshome").addEventListener("click", () => fsLoad(""));
+$("fsdrv").addEventListener("click", () => fsLoad("::drives"));
 $("fsgo").addEventListener("click", () => fsLoad($("fspath").value));
 $("fspath").addEventListener("keydown", e => { if (e.key === "Enter") fsLoad($("fspath").value); });
 $("fsin").addEventListener("change", () => fsCur && fsRender());
