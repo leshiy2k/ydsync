@@ -33,6 +33,7 @@ jobs:
       - name: Сборка программ
         run: |
           python -m pip install pyinstaller PyQt5 watchdog
+          python packaging/desktop/qt_conf.py
           python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
           dist-desktop\ydsync\ydsync.exe --version
       - name: Подпись программ
@@ -105,6 +106,7 @@ jobs:
       - name: Сборка программ
         run: |
           python -m pip install pyinstaller PyQt5 watchdog
+          python packaging/desktop/qt_conf.py
           python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
           dist-desktop/ydsync/ydsync --version
       - name: Приложение ydsync.app
