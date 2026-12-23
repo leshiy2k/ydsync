@@ -32,7 +32,7 @@ jobs:
           echo "VER=$(python -c "import re;print(re.search(r'__version__ = \"(.+?)\"',open('ydsync/__init__.py').read()).group(1))")" >> "$GITHUB_ENV"
       - name: Сборка программ
         run: |
-          python -m pip install pyinstaller PyQt5 watchdog
+          python -m pip install pyinstaller "PyQt5==5.15.11" watchdog
           python packaging/desktop/qt_conf.py
           python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
           dist-desktop\ydsync\ydsync.exe --version
@@ -105,7 +105,7 @@ jobs:
           echo "VER=$(python -c "import re;print(re.search(r'__version__ = \"(.+?)\"',open('ydsync/__init__.py').read()).group(1))")" >> "$GITHUB_ENV"
       - name: Сборка программ
         run: |
-          python -m pip install pyinstaller PyQt5 watchdog
+          python -m pip install pyinstaller "PyQt5==5.15.11" watchdog
           python packaging/desktop/qt_conf.py
           python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
           dist-desktop/ydsync/ydsync --version
