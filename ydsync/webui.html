@@ -162,7 +162,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     Вход по коду: нажми «Войти», открой ссылку на любом устройстве и введи показанный код. Токен лежит только на этой машине.</small>
   </div></section>
   <section id="tab-set" style="display:none"><div id="setbox" class="list" style="padding:6px 12px"></div>
-    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="pri" id="setsave">Сохранить</button><button id="setrestart">Перезапустить демон</button></div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="pri" id="setsave">Сохранить</button><button id="setrestart">Перезапустить демон</button> <button id="setupd">Проверить обновление</button></div>
     <p class="chip" id="setmsg"></p></section>
   <section id="tab-empty" style="display:none"><div style="padding:8px 12px">
     <p class="meta">Ищу папки, в которых нет файлов ни в облаке, ни на устройстве (среди выбранных и уже прочитанных). Удалённые папки уходят в корзину Диска и исчезают с устройства.</p>
@@ -278,13 +278,15 @@ async function waitRestart(where) {
 
 // ---------- статус ----------
 $("ver").style.cursor = "pointer"; $("ver").title = "Проверить обновления";
-$("ver").addEventListener("click", async () => {
+async function checkUpdate() {
   try {
     const v = await api("/api/update/check", {});
     alert(v.error ? "Не удалось проверить: " + v.error : v.available ? "Вышла версия " + v.latest + " (у вас " + v.current + ")" : "Установлена последняя версия (" + v.current + ")");
   } catch (x) { alert("Не удалось проверить: " + (x.message || x)); }
   refreshStatus();
-});
+}
+$("ver").addEventListener("click", checkUpdate);
+$("setupd").addEventListener("click", checkUpdate);
 async function refreshStatus() {
   let s;
   try { s = await api("/api/status"); } catch (e) { if (!window.restarting) $("phase").textContent = "нет связи с демоном"; return; }
