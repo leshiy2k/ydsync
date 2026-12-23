@@ -11,7 +11,7 @@ CHECK = ("from PyQt5.QtCore import QLibraryInfo as L, QCoreApplication as A;"
 
 def qt_paths():
     r = subprocess.run([sys.executable, "-c", CHECK], capture_output=True, text=True)
-    out = r.stdout.strip().splitlines() + ["", ""]
+    out = ["", ""] + r.stdout.strip().splitlines()
     return out[-2], out[-1], r.stderr.strip()[-300:]
 
 
