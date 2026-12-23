@@ -1175,10 +1175,10 @@ async function pollJobs() {
         h("div", {class: "r"}, h("span", {class: "chip", text: "Скачиваю из облака…"}), h("button", {text: "Отмена", on: {click: async () => { await api("/api/jobs/cancel", {id: x.id}); pollJobs(); }}})));
     } else if (x.state === "done") {
       card.append(h("div", {class: "r"}, h("span", {}, h("a", {class: "btn", href: fileUrl(x.path, false), target: "_blank", text: "Открыть"}), " ", h("a", {class: "btn", href: fileUrl(x.path, true), text: "Скачать"})),
-        h("button", {text: "×", on: {click: () => { dismissed.add(x.id); pollJobs(); }}})));
+        h("button", {text: "×", title: "Закрыть", on: {click: () => { dismissed.add(x.id); card.remove(); pollJobs(); }}})));
       if (autoOpen.has(x.id) && !opened.has(x.id)) { opened.add(x.id); window.open(fileUrl(x.path, false), "_blank"); }
     } else {
-      card.append(h("div", {class: "r"}, h("span", {class: "chip err", text: x.error || ""}), h("button", {text: "×", on: {click: () => { dismissed.add(x.id); pollJobs(); }}})));
+      card.append(h("div", {class: "r"}, h("span", {class: "chip err", text: x.error || ""}), h("button", {text: "×", title: "Закрыть", on: {click: () => { dismissed.add(x.id); card.remove(); pollJobs(); }}})));
     }
     box.append(card);
   }
