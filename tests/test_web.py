@@ -691,3 +691,38 @@ class TestUpdateApi(TestWeb):
             self.assertIn("400", str(e))
         if r is not None:
             self.assertFalse(r.get("ok"))
+
+
+class TestClearAll(TestWeb):
+    def _wait(self, path):
+        import time
+        for _ in range(100):
+            st = self.get(path)
+            if st["state"] != "идёт":
+                return st
+            time.sleep(0.1)
+        self.fail("не завершилось")
+
+    def test_archive_clear_needs_confirm_and_removes_all(self):
+        ap = os.path.join(self.eng.archive_root, "2026-12-18", "t", "one.bin")
+        os.makedirs(os.path.dirname(ap))
+        with open(ap, "wb") as f:
+            f.write(b"x")
+        with self.assertRaises(Exception):
+            self.post("/api/archive/clear", {})
+        self.assertTrue(os.path.exists(ap))
+        self.assertTrue(self.post("/api/archive/clear", {"confirm": "ОЧИСТИТЬ"})["ok"])
+        st = self._wait("/api/archive/clear")
+        self.assertEqual(st["state"], "готово", st)
+        self.assertFalse(os.path.exists(ap))
+        self.assertTrue(os.path.isdir(self.eng.archive_root))
+
+    def test_trash_clear_calls_api(self):
+        called = []
+        self.eng.api.trash_clear = lambda: called.append(1)
+        with self.assertRaises(Exception):
+            self.post("/api/trash/clear", {"confirm": "нет"})
+        self.assertFalse(called)
+        self.post("/api/trash/clear", {"confirm": "ОЧИСТИТЬ"})
+        self.assertEqual(self._wait("/api/trash/clear")["state"], "готово")
+        self.assertEqual(called, [1])

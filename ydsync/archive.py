@@ -335,3 +335,17 @@ def purge(eng, rels):
         eng.ev("удалён из архива навсегда", "/" + "/".join(parts[1:]) if len(parts) > 1 else "/" + parts[0], rel)
     eng._arch_idx = None
     return {"purged": n, "errors": errors[:20]}
+
+
+def purge_all(eng):
+    """Окончательно удаляет всё содержимое архива (сама папка archive_root остаётся)."""
+    try:
+        names = sorted(os.listdir(eng.archive_root))
+    except OSError:
+        return {"purged": 0, "errors": []}
+    n, errors = 0, []
+    for i in range(0, len(names), 50):
+        r = purge(eng, names[i:i + 50])
+        n += r["purged"]
+        errors += r["errors"]
+    return {"purged": n, "errors": errors[:20]}

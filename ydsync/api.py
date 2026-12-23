@@ -270,6 +270,11 @@ class Api:
         code, js = self._call("DELETE", self.base + "/trash/resources?" + q, tolerate=(404,))
         self._op_wait(js)
 
+    def trash_clear(self, timeout=3600):
+        """Очистить всю корзину Диска навсегда (DELETE /trash/resources без path), ждёт завершения операции."""
+        code, js = self._call("DELETE", self.base + "/trash/resources", tolerate=(404,))
+        self._op_wait(js, timeout=timeout)
+
     def public_link(self, path: str):
         """Открывает доступ по ссылке (publish) и возвращает публичную ссылку."""
         self._call("PUT", self.base + "/resources/publish?" + self._q(path))

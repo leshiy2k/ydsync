@@ -13,6 +13,7 @@
   GET  /api/trash_import               состояние сохранения корзины в архив
   POST /api/trash_import               action: scan | download | stop
   POST /api/archive/purge              удалить записи архива навсегда (rels)
+  POST /api/trash/clear, /api/archive/clear  очистить всю корзину Диска / весь архив навсегда (confirm=ОЧИСТИТЬ); GET - состояние
   POST /api/archive/clean              удалить папки архива старше срока хранения сразу (dry: только список)
   POST /api/confirm_delete             разрешить массовое удаление, остановленное защитой max_delete
 Все POST требуют заголовок X-YD (защита от запросов с чужих сайтов).
@@ -467,6 +468,42 @@ class App:
         nxt = int(offset) + len(items)
         return {"items": out, "path": path, "origin": origin, "total": total, "offset": int(offset),
                 "next": nxt if nxt < total and items else None}
+
+    def bg_start(self, name, fn):
+        """Долгая операция в фоне (очистка корзины/архива): состояние в self.bg[name]."""
+        st = self.__dict__.setdefault("bg", {})
+        cur = st.get(name)
+        if cur and cur.get("state") == "идёт":
+            return False
+        st[name] = {"state": "идёт", "msg": "", "ts": time.time()}
+
+        def run():
+            try:
+                st[name]["msg"] = fn() or ""
+                st[name]["state"] = "готово"
+            except Exception as e:
+                st[name]["state"] = "ошибка"
+                st[name]["msg"] = str(e)
+            self.cache.clear()
+        threading.Thread(target=run, daemon=True, name="bg-" + name).start()
+        return True
+
+    def bg_state(self, name):
+        return dict(self.__dict__.get("bg", {}).get(name) or {"state": "", "msg": ""})
+
+    def trash_clear_all(self):
+        def job():
+            self.api.trash_clear()
+            self.eng.ev("корзина Диска очищена навсегда", "trash:/")
+            return "корзина очищена"
+        return self.bg_start("trash_clear", job)
+
+    def archive_clear_all(self):
+        def job():
+            from . import archive
+            r = archive.purge_all(self.eng)
+            return "удалено файлов: %d%s" % (r["purged"], ("; ошибок: %d (%s)" % (len(r["errors"]), r["errors"][0])) if r["errors"] else "")
+        return self.bg_start("archive_clear", job)
 
     def trash_act(self, what, ids):
         res = []
@@ -1127,6 +1164,8 @@ def make_handler(app, user, password):
                     if len(parts) < 2 or not os.path.isfile(ap):
                         return self._send(404, {"error": "нет такого файла в архиве"})
                     return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
+                if u.path in ("/api/trash/clear", "/api/archive/clear"):
+                    return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
                 if u.path == "/api/trash_import":
                     return self._send(200, dict(app.eng.trash_imp))
                 if u.path == "/api/log":
@@ -1237,6 +1276,11 @@ def make_handler(app, user, password):
                     if act not in ("scan", "download"):
                         raise ValueError("action")
                     return self._send(200, {"ok": trashsync.start(app.eng, act)})
+                elif path == "/api/trash/clear" or path == "/api/archive/clear":
+                    if body.get("confirm") != "ОЧИСТИТЬ":
+                        raise ValueError("confirm")
+                    ok = app.trash_clear_all() if path.startswith("/api/trash") else app.archive_clear_all()
+                    return self._send(200, {"ok": ok})
                 elif path == "/api/trash/restore" or path == "/api/trash/purge":
                     ids = body.get("ids")
                     if not isinstance(ids, list) or not ids:

@@ -20,6 +20,7 @@ h1{font-size:17px;margin:0;font-weight:650}
 button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 10px;cursor:pointer}
 button:hover{border-color:var(--acc)}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.danger{border-color:#c0392b;color:#c0392b}
 .sp{flex:1}
 nav.tabs{display:flex;gap:4px;padding:6px 14px 0;position:sticky;top:var(--hh,0px);z-index:4;background:var(--bg);border-bottom:1px solid var(--line)}
 nav.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 10px;color:var(--mut)}
@@ -173,13 +174,13 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <div id="emptylist" class="list" style="margin-top:8px"></div></div></section>
   <section id="tab-trash" style="display:none"><div style="padding:8px 0">
     <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
-    <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
+    <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
     <div class="xtool" style="margin-top:6px;position:static;box-shadow:none"><button id="trImpScan">Посчитать, что не сохранено в архиве</button><button id="trImpGo" disabled>Сохранить недостающее в архив</button><button id="trImpStop" disabled>Остановить</button></div>
     <p class="meta" id="trimp"></p>
     <div id="trlist" class="xlist"></div><div id="trSent" class="meta" style="padding:10px 12px"></div></div></section>
   <section id="tab-arch" style="display:none"><div style="padding:8px 0">
     <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
-    <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arClean">Очистить по сроку хранения</button><button id="arReload">Обновить</button><span class="meta" id="armsg"></span></div>
+    <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arClean">Очистить по сроку хранения</button><button id="arReload">Обновить</button><button id="arClear" class="danger">Очистить весь архив…</button><span class="meta" id="armsg"></span></div>
     <div class="xsplit">
       <aside class="treepane" id="artree"></aside>
       <div class="xright">
@@ -1063,6 +1064,31 @@ $("trPurge").addEventListener("click", () => trAct("purge"));
 $("trReload").addEventListener("click", () => loadTrash());
 $("trBack").addEventListener("click", trBack);
 $("trMore").addEventListener("click", () => loadTrash(undefined, undefined, true));
+
+// --- очистить всё (необратимо) ---
+async function clearAll(kind) {
+  const tr = kind === "trash", base = tr ? "/api/trash/clear" : "/api/archive/clear";
+  const what = tr ? "всю корзину Яндекс.Диска" : "весь локальный архив (" + "все папки по датам" + ")";
+  if (!confirm("ВНИМАНИЕ: будет удалено навсегда: " + what + ". Это действие НЕОБРАТИМО, восстановить файлы потом будет нельзя." +
+      (tr ? " Файлы, которых нет в локальном архиве, пропадут совсем." : " Если файлов уже нет в облаке, копий не останется нигде.") + " Продолжить?")) return;
+  const w = prompt("Для подтверждения введите слово ОЧИСТИТЬ");
+  if (w !== "ОЧИСТИТЬ") { if (w !== null) alert("Слово не совпало, ничего не удалено."); return; }
+  const msg = $(tr ? "trmsg" : "armsg");
+  try {
+    const r = await api(base, {confirm: "ОЧИСТИТЬ"});
+    if (!r.ok) { alert("Очистка уже идёт."); }
+  } catch (x) { alert(x.message); return; }
+  const tick = async () => {
+    let st; try { st = await api(base); } catch (x) { return setTimeout(tick, 3000); }
+    msg.textContent = st.state === "идёт" ? "очистка идёт…" : (st.state === "ошибка" ? "ошибка: " + st.msg : st.msg);
+    if (st.state === "идёт") return setTimeout(tick, 3000);
+    if (tr) loadTrash(); else loadArchive(undefined, true);
+    refreshStatus();
+  };
+  tick();
+}
+$("trClear").addEventListener("click", () => clearAll("trash"));
+$("arClear").addEventListener("click", () => clearAll("archive"));
 // --- сохранение корзины в локальный архив ---
 let trImpTimer = null, trImpLast = null;
 const gb = n => (n / 1e9).toFixed(1) + " ГБ";
