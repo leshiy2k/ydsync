@@ -1075,12 +1075,17 @@ def start_local_daemon(client):
     """Демон на этом компьютере не отвечает: запускаем службу systemd, задание Планировщика или LaunchAgent."""
     if not client.is_local():
         return
+    from . import autostart
+    try:
+        if autostart.mac_heal():                   # macOS: LaunchAgent мог остаться с путём к временной копии приложения
+            tlog("автозапуск macOS переписан на текущий путь приложения")
+    except Exception as e:
+        tlog("mac_heal: %s" % e)
     try:
         client.call("/api/status", timeout=2)
         return
     except Exception:
         pass
-    from . import autostart
     autostart.daemon_start()
 
 

@@ -168,6 +168,9 @@ def _mac_path():
 
 
 def _mac_on():
+    if is_translocated():
+        return False, ("Приложение запущено из временной копии macOS (AppTranslocation). Перенеси ydsync в «Программы» "
+                       "Проводником Finder, запусти оттуда и включи автозапуск снова.")
     path = _mac_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
@@ -289,12 +292,41 @@ def _spawn_detached():
         return False, str(e)
 
 
+def is_translocated(path=None):
+    """macOS запускает приложение, скачанное из интернета и не перенесённое в «Программы», из временной копии
+    (AppTranslocation): путь к ней исчезает при следующем запуске, и автозапуск с таким путём не работает."""
+    return "/AppTranslocation/" in (path or sys.executable)
+
+
+def mac_heal():
+    """macOS: если LaunchAgent указывает не на то приложение (старый путь, временная копия, приложение перенесли),
+    переписываем его по текущему пути. Возвращает True, если что-то исправили."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False) or is_translocated():
+        return False
+    path = _mac_path()
+    if not os.path.exists(path):
+        return False                                   # автозапуск не включали: ничего не навязываем
+    try:
+        with open(path, "rb") as f:
+            old = (plistlib.load(f).get("ProgramArguments") or [""])[0]
+    except Exception:
+        old = ""
+    cur = daemon_command()[0]
+    if old == cur and os.path.exists(old):
+        return False
+    ok, msg = _mac_on()
+    if ok and os.path.exists(_mac_tray_path()):
+        _mac_tray(True)
+    return ok
+
+
 def daemon_start():
     """Запустить демон на этом компьютере (если он не работает). Возвращает (успех, сообщение)."""
     if os.name == "nt":
         rc, out = _run(["schtasks", "/Run", "/TN", TASK_NAME])
         return (True, out) if rc == 0 else _spawn_detached()
     if sys.platform == "darwin":
+        mac_heal()
         rc, out = _run(["launchctl", "kickstart", "gui/%d/%s" % (os.getuid(), LABEL)])
         return (True, out) if rc == 0 else _spawn_detached()
     rc, out = _run(["systemctl", "--user", "start", "ydsync.service"])
@@ -307,6 +339,7 @@ def daemon_restart():
         _run(["schtasks", "/End", "/TN", TASK_NAME])
         return daemon_start()
     if sys.platform == "darwin":
+        mac_heal()
         rc, out = _run(["launchctl", "kickstart", "-k", "gui/%d/%s" % (os.getuid(), LABEL)])
         return rc == 0, out
     rc, out = _run(["systemctl", "--user", "restart", "ydsync.service"])

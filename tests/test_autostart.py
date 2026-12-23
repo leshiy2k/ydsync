@@ -104,3 +104,50 @@ class TestTrayAutostart(unittest.TestCase):
                 sp.assert_called()
             else:
                 self.assertEqual(autostart.daemon_restart(), (False, "нет"))
+
+
+class TestMacHeal(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.mock = mock
+        self.home = tempfile.mkdtemp()
+        self.calls = []
+        self.patches = [
+            mock.patch.object(autostart.sys, "platform", "darwin"),
+            mock.patch.object(autostart.sys, "frozen", True, create=True),
+            mock.patch.object(autostart.sys, "executable", "/Applications/ydsync.app/Contents/Resources/app/ydsync-tray"),
+            mock.patch.dict(os.environ, {"HOME": self.home}),
+            mock.patch.object(autostart, "_run", lambda cmd, *a, **k: (self.calls.append(cmd) or (0, ""))),
+            mock.patch.object(autostart.os, "getuid", lambda: 501, create=True),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def _write_old(self, exe):
+        path = autostart._mac_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(plistlib.dumps({"Label": autostart.LABEL, "ProgramArguments": [exe]}))
+        return path
+
+    def test_rewrites_translocated_path(self):
+        path = self._write_old("/private/var/folders/x/AppTranslocation/ID/d/ydsync.app/Contents/Resources/app/ydsync-daemon")
+        self.assertTrue(autostart.mac_heal())
+        with open(path, "rb") as f:
+            args = plistlib.load(f)["ProgramArguments"]
+        self.assertEqual(args[0], "/Applications/ydsync.app/Contents/Resources/app/ydsync-daemon")
+
+    def test_no_plist_means_autostart_not_enabled(self):
+        self.assertFalse(autostart.mac_heal())
+        self.assertFalse(os.path.exists(autostart._mac_path()))
+
+    def test_translocated_run_does_not_write_agent(self):
+        with self.mock.patch.object(autostart.sys, "executable", "/private/var/folders/x/AppTranslocation/ID/d/ydsync.app/Contents/Resources/app/ydsync-tray"):
+            ok, msg = autostart._mac_on()
+            self.assertFalse(ok)
+            self.assertFalse(autostart.mac_heal())
