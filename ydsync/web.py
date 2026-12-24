@@ -131,6 +131,12 @@ class App:
             return c[1], "cloud"
         items = self.api.list_dir(path)
         if items is None:
+            # облако говорит «нет такой папки», а дерево её ещё показывает (удалили в другом месте): сверяем родителя,
+            # обход сам уберёт пропавшую папку из индекса по обычным правилам (с защитой от массового удаления)
+            try:
+                self.eng.refresh_dir(posixpath.dirname(path) or "/", min_gap=15)
+            except Exception:
+                log.exception("сверка родительской папки")
             if self._local_dir_exists(path):
                 return [], "local"                  # папка создана на устройстве и ещё не выгружена: в облаке её нет
             raise KeyError(path)
@@ -794,6 +800,24 @@ class App:
     # ---------- настройки ----------
     LIVE_LIMITER = ("rps_max",)
 
+    # Группы страницы настроек: порядок групп и порядок полей внутри группы. Не названное здесь попадает в «Прочее».
+    SETTING_GROUPS = (
+        ("Папки и место", ("mirror_root", "archive_root", "min_free_gb")),
+        ("Скачивание и обход облака", ("download_workers", "scan_workers", "rps_max", "poll_seconds", "full_scan_hours",
+                                       "fast_recent", "fail_attempts", "fail_retry_hours")),
+        ("Выбор папок и удаления", ("selection_compact", "on_unselect", "on_remote_delete", "max_delete")),
+        ("Архив удалённого", ("archive_scan", "archive_hash_mbps", "archive_warn_files", "archive_keep_days")),
+        ("Файлы, уже лежащие на устройстве", ("adopt_fast", "adopt_local", "adopt_local_hours", "adopt_hash_mbps")),
+        ("Выгрузка на Диск", ("upload_enabled", "upload_instant", "upload_empty_dirs", "upload_resume", "max_upload",
+                              "max_upload_delete", "trash_poll_minutes")),
+        ("Вход в Яндекс", ("oauth_use_secret",)),
+        ("Обновление", ("update_check",)),
+        ("Обновление через Portainer (Docker)", ("update_portainer_url", "update_portainer_token", "update_portainer_stack",
+                                                 "update_portainer_ca", "update_portainer_insecure", "update_webhook")),
+        ("Веб-интерфейс", ("web_host", "web_port", "web_user", "web_password")),
+        ("Веб-интерфейс: HTTPS", ("web_tls_cert", "web_tls_key")),
+    )
+
     def settings(self):
         docker = os.path.exists("/.dockerenv")
         env = [k for k, *_ in cfgmod.EDITABLE if os.environ.get("YDSYNC_" + k.upper())]
@@ -812,6 +836,12 @@ class App:
             if key in env:
                 m["locked"] = "Задано переменной окружения YDSYNC_" + key.upper()
             meta.append(m)
+        where = {k: (gi, fi) for gi, (_, keys) in enumerate(self.SETTING_GROUPS) for fi, k in enumerate(keys)}
+        for m in meta:
+            gi, fi = where.get(m["key"], (len(self.SETTING_GROUPS), 0))
+            m["group"] = self.SETTING_GROUPS[gi][0] if gi < len(self.SETTING_GROUPS) else "Прочее"
+            m["_o"] = (gi, fi)
+        meta.sort(key=lambda m: m.pop("_o"))
         return {"config_path": self.config_path, "fields": meta,
                 "writable": os.access(self.config_path, os.W_OK) or
                             (not os.path.exists(self.config_path) and

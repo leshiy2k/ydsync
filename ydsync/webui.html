@@ -76,6 +76,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .job{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;box-shadow:0 2px 10px #0003}
 .job .bar{margin:6px 0}.job .r{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .job a.btn{border:1px solid var(--acc);color:var(--acc);border-radius:8px;padding:4px 10px;text-decoration:none}
+.sgrp{border-bottom:1px solid var(--line)}.sgrp>summary{cursor:pointer;font-weight:650;padding:10px 0;list-style:none}.sgrp>summary::before{content:"▸ ";color:var(--mut)}.sgrp[open]>summary::before{content:"▾ "}.sgrp>summary small{color:var(--mut);font-weight:400;margin-left:6px}.sgrp .fld{padding-left:14px}
 .fld{padding:8px 0;border-bottom:1px solid var(--line)}.fld:last-child{border:0}
 .fld label{display:block;font-weight:550}.fld input,.fld select{width:100%;margin-top:4px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg)}
 .fld small{display:block;color:var(--mut);margin-top:3px}.fld small.lock{color:var(--warn)}
@@ -827,7 +828,24 @@ async function loadTree(force) {
     refreshKids();
   } catch (e) {
     $("list").innerHTML = ""; $("list").append(h("div", {class: "empty err", text: "Не удалось прочитать папку: " + e.message}));
+    if (/нет в облаке/.test(e.message) && cur !== "/") healMissing(cur);
   } finally { busy = false; if (again) { again = false; loadTree(true); } }
+}
+
+// папки больше нет в облаке: демон сверяет родителя, ждём пока она пропадёт из дерева и переходим наверх
+let healing = null;
+async function healMissing(p) {
+  if (healing === p) return;
+  healing = p;
+  try {
+    const parent = parentOf(p);
+    for (let i = 0; i < 6; i++) {
+      await new Promise(r => setTimeout(r, 3000));
+      if (cur !== p) return;
+      delete kids[parent]; await ensureKids(parent);
+      if (!(kids[parent] || []).some(k => k.path === p)) { toast("Папки больше нет в облаке: " + p); await go(parent); return; }
+    }
+  } finally { if (healing === p) healing = null; }
 }
 
 // --- действия ---
@@ -1608,8 +1626,16 @@ $("fsnew").addEventListener("click", async () => {
 $("fsok").addEventListener("click", () => { fsDone(fsResult()); $("fsbox").style.display = "none"; });
 $("fscancel").addEventListener("click", () => { $("fsbox").style.display = "none"; });
 let setFields = [];
+const setOpen = {};                      // какие группы настроек раскрыты: помним между перезагрузками списка
 async function loadSettings() {
   const j = await api("/api/settings"), box = $("setbox"); setFields = j.fields; box.innerHTML = "";
+  const grp = {};
+  const groupBox = g => grp[g] || (grp[g] = (() => {
+    const d = h("details", {class: "sgrp"}, h("summary", {text: g}));
+    d.open = g in setOpen ? setOpen[g] : !/Portainer|HTTPS|Вход в Яндекс|Прочее/.test(g);
+    d.addEventListener("toggle", () => { setOpen[g] = d.open; });
+    box.append(d); return d;
+  })());
   $("setmsg").textContent = j.writable ? "Файл: " + j.config_path : "Файл настроек недоступен для записи: " + j.config_path;
   for (const f of j.fields) {
     let inp;
@@ -1618,7 +1644,7 @@ async function loadSettings() {
     else inp = h("input", {type: f.kind === "secret" ? "password" : "text", value: f.value, placeholder: f.kind === "secret" ? (f.set ? "задан, пусто: не менять" : "не задан") : ""});
     inp.id = "f_" + f.key; inp.disabled = !!f.locked || !j.writable;
     const pick = f.pick && j.writable ? h("button", {text: "Обзор…", on: {click: () => pickFolder(f, inp)}}) : null;
-    box.append(h("div", {class: "fld"}, h("label", {text: f.label + (f.restart ? " ⟳" : "")}), inp, pick,
+    groupBox(f.group || "Прочее").append(h("div", {class: "fld"}, h("label", {text: f.label + (f.restart ? " ⟳" : "")}), inp, pick,
       f.locked ? h("small", {class: "lock", text: f.locked}) : (f.hint ? h("small", {text: f.hint}) : null)));
   }
 }

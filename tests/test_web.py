@@ -920,6 +920,32 @@ class TestLocalOnlyFolder(TestWeb):
         self.assertEqual(cm.exception.code, 404)
 
 
+class TestFolderRemovedInCloud(TestWeb):
+    def test_opening_vanished_folder_resyncs_parent(self):
+        """Папку удалили в облаке в другом месте: открытие её даёт 404, а сверка родителя убирает папку из дерева."""
+        self.post("/api/select", {"path": "/b", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        root = [e["name"] for e in self.get("/api/tree?path=/")["items"]]
+        self.assertIn("b", root)
+        for _ in range(100):                                # фоновая сверка после первого чтения корня
+            if not self.eng._rf_busy:
+                break
+            time.sleep(0.05)
+        self.fake.delete("/b")
+        self.eng.scanned.discard("/b")                      # как у папки, которую демон ещё не обходил
+        self.app.cache.clear()
+        shutil.rmtree(os.path.join(self.eng.root, "b"), ignore_errors=True)       # и на устройстве папки уже нет
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.get("/api/tree?path=/b")
+        self.assertEqual(cm.exception.code, 404)
+        for _ in range(100):                                # сверка идёт в фоне
+            if "b" not in [e["name"] for e in self.get("/api/tree?path=/")["items"]]:
+                break
+            time.sleep(0.1)
+        self.assertNotIn("b", [e["name"] for e in self.get("/api/tree?path=/")["items"]])
+
+
 class TestPendingUp(TestWeb):
     def test_pending_up_lists_files_with_folder_counts(self):
         self.eng.up.pending_paths = {"/a/new/1.txt", "/a/new/2.txt", "/a/x.txt"}
