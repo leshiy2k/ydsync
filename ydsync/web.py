@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import posixpath
 import re
 import sys
@@ -1625,6 +1626,9 @@ class _TlsServer(ThreadingHTTPServer):
     def finish_request(self, request, client_address):
         try:
             request.settimeout(15)
+            if request.recv(1, socket.MSG_PEEK) not in (b"\x16", b""):       # не TLS (не ClientHello): открыли по http://
+                self._redirect_to_https(request)
+                return
             tls = self.ctx.wrap_socket(request, server_side=True)
             tls.settimeout(None)
         except (ssl.SSLError, OSError):
@@ -1636,6 +1640,35 @@ class _TlsServer(ThreadingHTTPServer):
                 tls.close()
             except OSError:
                 pass
+
+
+def _redirect_to_https(self, sock):
+    """Обычный HTTP-запрос на порт HTTPS: отвечаем перенаправлением на тот же адрес по https://."""
+    data = b""
+    while b"\r\n\r\n" not in data and len(data) < 16384:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    head = data.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+    lines = head.split("\r\n")
+    parts = lines[0].split(" ")
+    method, target = (parts[0], parts[1]) if len(parts) >= 2 else ("GET", "/")
+    host = ""
+    for ln in lines[1:]:
+        if ln.lower().startswith("host:"):
+            host = ln[5:].strip()
+    if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,255}", host):
+        host = "%s:%d" % (self.server_address[0] if self.server_address[0] not in ("0.0.0.0", "::") else "localhost",
+                          self.server_address[1])
+    if not target.startswith("/") or any(c in target for c in "\r\n \x00"):
+        target = "/"
+    code = "301 Moved Permanently" if method in ("GET", "HEAD") else "308 Permanent Redirect"
+    sock.sendall(("HTTP/1.1 %s\r\nLocation: https://%s%s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                  % (code, host, target)).encode("latin-1"))
+
+
+_TlsServer._redirect_to_https = _redirect_to_https
 
 
 def _tls_context(cfg):

@@ -871,8 +871,22 @@ class TestWebTls(Base):
         ctx = ssl.create_default_context(cafile=crt)
         with urllib.request.urlopen("https://127.0.0.1:%d/api/status" % srv.server_address[1], context=ctx) as r:
             self.assertEqual(r.status, 200)
-        with self.assertRaises(Exception):                       # по http на этом порту не отвечает
-            urllib.request.urlopen("http://127.0.0.1:%d/api/status" % srv.server_address[1], timeout=3)
+
+    def test_plain_http_is_redirected_to_https(self):
+        import http.client
+        crt, key = self._cert()
+        srv = self._start(web_tls_cert=crt, web_tls_key=key)
+        port = srv.server_address[1]
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/api/status?a=1", headers={"Host": "nas.local:%d" % port})
+        r = c.getresponse()
+        self.assertEqual(r.status, 301)
+        self.assertEqual(r.getheader("Location"), "https://nas.local:%d/api/status?a=1" % port)
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("POST", "/api/halt", body=b"{}", headers={"Host": "bad host\"<x>"})      # чужой Host не подставляем
+        r = c.getresponse()
+        self.assertEqual(r.status, 308)
+        self.assertTrue(r.getheader("Location").startswith("https://localhost:") or r.getheader("Location").startswith("https://127.0.0.1:"))
 
     def test_broken_tls_files_fall_back_to_loopback_http(self):
         srv = self._start(web_host="0.0.0.0", web_tls_cert="/нет/такого.crt", web_tls_key="/нет/такого.key")

@@ -97,6 +97,8 @@ docker run -d --name ydsync --restart unless-stopped --user 1000:100 -p 8384:838
 
 Положи сертификат и закрытый ключ (PEM) в папку настроек, например `config/tls/nas.crt` и `config/tls/nas.key` (права на ключ: только владелец), и задай в `config.toml` (или в настройках, затем перезапуск):
 
+Запрос по обычному `http://` на этот порт перенаправляется на `https://` автоматически.
+
 ```
 web_tls_cert = "/config/tls/nas.crt"
 web_tls_key  = "/config/tls/nas.key"
