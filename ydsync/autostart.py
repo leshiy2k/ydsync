@@ -228,7 +228,20 @@ RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 TRAY_LABEL = LABEL + ".tray"
 
 
+def mac_bundle():
+    """Путь к ydsync.app, если мы запущены из него (macOS, собранный вид), иначе пустая строка."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return ""
+    b = os.path.realpath(sys.executable)
+    while b != "/" and not b.endswith(".app"):
+        b = os.path.dirname(b)
+    return "" if b == "/" else b
+
+
 def tray_command():
+    b = mac_bundle()
+    if b:       # значок в строке меню macOS 26 показывается только у процесса, запущенного как приложение (не из Resources)
+        return ["/usr/bin/open", "-g", "-a", b, "--args", "--minimized"]
     if getattr(sys, "frozen", False):
         return [os.path.join(frozen_dir(), "ydsync-tray" + (".exe" if os.name == "nt" else "")), "--minimized"]
     return daemon_command()[:-2] + ["-m", "ydsync.tray", "--minimized"]

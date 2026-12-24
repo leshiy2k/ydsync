@@ -77,6 +77,17 @@ class TestTrayAutostart(unittest.TestCase):
         self.assertEqual(cmd[-3:], ["-m", "ydsync.tray", "--minimized"])
         self.assertEqual(cmd[0], autostart.daemon_command()[0])
 
+    def test_mac_tray_command_uses_bundle_not_resources(self):
+        from unittest import mock
+        from ydsync import autostart
+        exe = "/Applications/ydsync.app/Contents/MacOS/ydsync-tray"
+        for e in (exe, "/Applications/ydsync.app/Contents/Resources/app/ydsync-daemon"):
+            with mock.patch.object(autostart.sys, "platform", "darwin"), mock.patch.object(autostart.sys, "executable", e), \
+                    mock.patch.object(autostart.sys, "frozen", True, create=True), \
+                    mock.patch.object(autostart.os.path, "realpath", lambda p: p):
+                self.assertEqual(autostart.tray_command(),
+                                 ["/usr/bin/open", "-g", "-a", "/Applications/ydsync.app", "--args", "--minimized"])
+
     def test_mac_tray_plist_roundtrip(self):
         import plistlib
         import tempfile
