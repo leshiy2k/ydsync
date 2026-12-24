@@ -410,12 +410,12 @@ async function refreshStatus() {
     title: "Открыть список файлов, которые не скачиваются",
     text: "❌ Не скачивается файлов: " + s.failed + " — нажми, чтобы увидеть список (повтор раз в сутки)",
     on: {click: () => { failOpen = true; $("failpanel").style.display = ""; loadFailed(); $("failpanel").scrollIntoView({block: "nearest"}); refreshStatus(); }}}));
-  for (const t of (s.prio || [])) if (!(t.mode === "reread" && t.state === "готово")) b.append(h("div", {class: "banner", text: (t.mode === "reread" ? "🔄 Перечитываю: " : "⬇ Вне очереди: ") + t.path + " — " + t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "")}));
+  for (const t of (s.prio || [])) if (!(t.mode === "reread" && t.state === "готово")) b.append(h("div", {class: "banner", style: "cursor:pointer", title: "Перейти к " + t.path, on: {click: () => reveal(t.path)}, text: (t.mode === "reread" ? "🔄 Перечитываю: " : "⬇ Вне очереди: ") + t.path + " — " + t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "")}));
   if (s.move && s.move.state === "running") b.append(h("div", {class: "banner", text: "Перенос папки зеркала в " + s.move.to + ": " + (s.move.mode === "rename" ? "переименование…" : fmt(s.move.done) + " из " + fmt(s.move.total))}));
   if (s.move && s.move.state === "done") { b.append(h("div", {class: "banner", text: "Перенос завершён, демон перезапускается…"})); if (!window.restarting) waitRestart($("phase")); }
   const ps = s.places_state;
-  if (ps && ps.state === "running") b.append(h("div", {class: "banner", text: "Привязка папки " + ps.path + ": " + (ps.mode === "copy" ? "копирую " + fmt(ps.done) + " из " + fmt(ps.total) : ps.mode === "rename" ? "переношу…" : "подготовка…")}));
-  if (ps && ps.state === "error") b.append(h("div", {class: "banner bad", text: "Привязка папки " + ps.path + " не удалась: " + ps.msg}));
+  if (ps && ps.state === "running") b.append(h("div", {class: "banner", style: "cursor:pointer", title: "Перейти к " + ps.path, on: {click: () => reveal(ps.path)}, text: "Привязка папки " + ps.path + ": " + (ps.mode === "copy" ? "копирую " + fmt(ps.done) + " из " + fmt(ps.total) : ps.mode === "rename" ? "переношу…" : "подготовка…")}));
+  if (ps && ps.state === "error") b.append(h("div", {class: "banner bad", style: "cursor:pointer", title: "Перейти к " + ps.path, on: {click: () => reveal(ps.path)}, text: "Привязка папки " + ps.path + " не удалась: " + ps.msg}));
   if (s.move && s.move.state === "error") b.append(h("div", {class: "banner bad", text: "Перенос не удался: " + s.move.msg}));
   if (s.no_login) b.append(h("div", {class: "banner", text: "Нет входа в Яндекс: открой вкладку «Аккаунт» и нажми «Войти»."}));
   if (s.fatal) b.append(h("div", {class: "banner bad", text: "Остановлено: " + s.fatal}));
@@ -639,6 +639,17 @@ function renderHead() {
            dblclick: ev => { ev.stopPropagation(); cols[n - 1] = COLDEF[n - 1]; applyCols(); saveCols(); }}}));
     H.append(d);
   });
+}
+// Перейти к тому, что названо в плашке: папку открыть в левом дереве, файл выделить в правой панели
+async function reveal(path) {
+  if (!path || path === "/") { await go("/"); return; }
+  await go(parentOf(path));
+  const row = () => [...$("list").children].find(x => x.dataset && x.dataset.path === path);
+  for (let i = 0; i < 20 && !row(); i++) await new Promise(r => setTimeout(r, 150));   // список справа ещё грузится
+  const r = row();
+  if (r && r.textContent.indexOf("📁") >= 0) { await go(path); return; }               // это папка: открыть её
+  if (r) { sel = new Set([path]); refreshSel(); r.scrollIntoView({block: "center"}); return; }
+  await go(path);                                                                      // в списке не нашли: пробуем как папку
 }
 function rowEl(e, i) {
   const si = stIcon(e);
