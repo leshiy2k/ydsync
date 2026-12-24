@@ -507,7 +507,8 @@ function renderTree() {
     });
     const si = e ? stIcon(e) : ["☁️", "Яндекс.Диск"];
     const row = h("div", {class: "tn" + (p === cur ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: p},
-      ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name}));
+      ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name}),
+      e && e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null);
     row.addEventListener("click", () => go(p));
     dropHandlers(row, p);
     if (e) row.addEventListener("contextmenu", ev => { ev.preventDefault(); showMenu(ev.clientX, ev.clientY, [e]); });
