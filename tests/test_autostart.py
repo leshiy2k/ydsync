@@ -118,6 +118,21 @@ class TestTrayAutostart(unittest.TestCase):
             autostart.wait_old_daemon(5)
             self.assertNotIn("YDSYNC_WAIT_PID", autostart.os.environ)
 
+    def test_file_log_written_on_windows(self):
+        import logging
+        import tempfile
+        from unittest import mock
+        from ydsync import cli
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli.os, "name", "nt"):
+            h = cli.setup_file_log({"state_dir": d})
+            try:
+                logging.getLogger("ydsync").warning("проверка журнала")
+                h.flush()
+                self.assertIn("проверка журнала", open(os.path.join(d, "ydsync.log"), encoding="utf-8").read())
+            finally:
+                logging.getLogger().removeHandler(h)
+                h.close()
+
     def test_mac_tray_plist_roundtrip(self):
         import plistlib
         import tempfile

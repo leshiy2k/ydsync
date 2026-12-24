@@ -30,6 +30,22 @@ def _log_thread_exception(args):
                                       exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
 
 
+def setup_file_log(cfg):
+    """Windows и macOS: у демона нет окна, поэтому журнал пишем в файл <state_dir>/ydsync.log (3 файла по 2 МБ).
+    На Linux журнал идёт в journald или docker logs."""
+    if os.name != "nt" and sys.platform != "darwin":
+        return None
+    import logging.handlers
+    try:
+        h = logging.handlers.RotatingFileHandler(os.path.join(cfg["state_dir"], "ydsync.log"), maxBytes=2 << 20,
+                                                 backupCount=2, encoding="utf-8")
+    except OSError:
+        return None
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.getLogger().addHandler(h)
+    return h
+
+
 def build(args, need_api=True, dry=False):
     cfg = cfgmod.load(args.config)
     logging.basicConfig(level=getattr(logging, str(cfg["log_level"]).upper(), logging.INFO),
@@ -191,6 +207,7 @@ def main(argv=None):
             print("к загрузке: %d файлов, %s" % (eng.pending_files, human(eng.pending_bytes)))
         return 0 if ok else 1
     if args.cmd == "daemon":
+        setup_file_log(cfg)
         try:                                    # диагностика: docker kill -s USR1 ydsync -> стеки всех потоков в лог
             import faulthandler
             import signal
