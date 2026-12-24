@@ -2,6 +2,10 @@
 
 Новое сверху. Версии до 0.7.0 не описаны. Клиент для Windows и macOS: поддержка началась в 0.27.0, установщики с 0.27.5.
 
+## 0.31.2
+
+- macOS: значок в строке меню не появлялся, трей сразу завершался («Failed to load Python shared library … Contents/Frameworks/Python»). Загрузчик PyInstaller, запущенный из `Contents/MacOS`, ищет библиотеки в `Contents/Frameworks`. Теперь в приложении есть ссылка `Contents/Frameworks` → `Resources/app/_internal` (вместо бесполезной `MacOS/_internal`). Проверено вручную на macOS 26: значок появился.
+
 ## 0.31.1
 
 - macOS: значок в строке меню пропадал после входа в систему и перезапуска: автозапуск значка запускал `ydsync-tray` из `Contents/Resources/app`, а не как приложение. Теперь автозапуск открывает `ydsync.app` (`open -a`), и значок показывается.
