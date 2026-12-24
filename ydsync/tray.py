@@ -185,7 +185,17 @@ def fmt(n):
 
 
 def make_icon(color):
-    """Значок: облако с кольцом синхронизации на плашке цвета состояния (свой, не логотип Яндекса)."""
+    """Значок: облако с кольцом синхронизации на плашке цвета состояния (свой, не логотип Яндекса).
+    Рисуется в нескольких размерах (меню macOS берёт 22 и 44 пикселя)."""
+    big = _make_pixmap(color, 64)
+    ic = QtGui.QIcon()
+    for n in (16, 22, 24, 32, 44, 48, 64):
+        ic.addPixmap(big.scaled(n, n, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+    return ic
+
+
+def _make_pixmap(color, size):
+    """Рисунок значка размером size×size."""
     pm = QtGui.QPixmap(64, 64)
     pm.fill(QtCore.Qt.transparent)
     p = QtGui.QPainter(pm)
@@ -212,7 +222,7 @@ def make_icon(color):
     p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(40.6, 29.6), QtCore.QPointF(41, 36), QtCore.QPointF(34.8, 34.4)]))
     p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(24.4, 46.4), QtCore.QPointF(24, 40), QtCore.QPointF(30.2, 41.6)]))
     p.end()
-    return QtGui.QIcon(pm)
+    return pm
 
 
 class Poller(QtCore.QThread):
@@ -1089,6 +1099,13 @@ def start_local_daemon(client):
     autostart.daemon_start()
 
 
+def _daemon_later(client):
+    try:
+        start_local_daemon(client)
+    except Exception as e:
+        tlog("запуск демона: %s" % e)
+
+
 def main():
     app = QtWidgets.QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -1104,7 +1121,6 @@ def main():
         if "--minimized" not in sys.argv and "--status" not in sys.argv:
             open_app_window(client.conf["url"])
         return 0
-    start_local_daemon(client)
     win = Main(client)
     tray = QtWidgets.QSystemTrayIcon(make_icon("#7f8c8d"))
     menu = QtWidgets.QMenu()
@@ -1150,7 +1166,9 @@ def main():
     tray.setContextMenu(menu)
     tray.activated.connect(lambda r: act_web.trigger() if r == QtWidgets.QSystemTrayIcon.Trigger else None)
     tray.show()
-    tlog("значок показан: visible=%s" % tray.isVisible())
+    tlog("значок показан: visible=%s, место на экране %s, значок пуст: %s" % (
+        tray.isVisible(), tray.geometry().getRect(), tray.icon().isNull()))
+    QtCore.QTimer.singleShot(200, lambda: _daemon_later(client))   # запуск демона не должен задерживать появление значка
 
     last = [None]
 

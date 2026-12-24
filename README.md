@@ -48,7 +48,7 @@
 
 ### Windows и macOS (с версии 0.27.5)
 
-Установщики лежат на странице [Releases](https://github.com/leshiy2k/ydsync/releases): `ydsync-<версия>-windows-setup.exe` (ставится для пользователя, права администратора не нужны) и `ydsync-<версия>-macos.dmg` (перетащить `ydsync.app` в «Программы» и запускать оттуда, не из «Загрузок» и не из образа). Демон и значок в трее стартуют при входе в систему. Подробности и подпись: [packaging/desktop/README.md](packaging/desktop/README.md).
+Установщики лежат на странице [Releases](https://github.com/leshiy2k/ydsync/releases): `ydsync-<версия>-windows-setup.exe` (ставится для пользователя, права администратора не нужны) и `ydsync-<версия>-macos.dmg` (перетащить `ydsync.app` в «Программы» и запускать оттуда, не из «Загрузок» и не из образа). Демон и значок в трее стартуют при входе в систему. Обновление: из программы («Обновить» в веб-интерфейсе или в меню значка) или вручную: открой `ydsync.app` из нового `.dmg` двойным щелчком, он сам заменит установленную копию. Подробности и подпись: [packaging/desktop/README.md](packaging/desktop/README.md).
 
 ### Ubuntu, Debian, Mint
 

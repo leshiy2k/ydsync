@@ -73,7 +73,9 @@ class TestUpdater(unittest.TestCase):
         with mock.patch.object(U, "install_kind", lambda: "deb"):
             self.assertTrue(u.view()["can_install"])
         with mock.patch.object(U, "install_kind", lambda: "macos"):
-            self.assertFalse(u.view()["can_install"])
+            self.assertFalse(u.view()["can_install"])          # не собранное приложение
+        with mock.patch.object(U, "install_kind", lambda: "macos"), mock.patch.object(U, "mac_app_path", lambda: "/Applications/ydsync.app"):
+            self.assertTrue(u.view()["can_install"])
         with mock.patch.object(U, "install_kind", lambda: "docker"):
             self.assertFalse(u.view()["can_install"])
             u.cfg["update_webhook"] = "https://portainer/api/stacks/webhooks/x"

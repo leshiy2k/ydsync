@@ -56,6 +56,18 @@ def install_kind():
     return "other"
 
 
+def mac_app_path():
+    """Путь к ydsync.app, из которого запущен демон (только собранное приложение), иначе ''."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return ""
+    p = os.path.abspath(sys.executable)
+    while p and p != "/":
+        if p.endswith(".app"):
+            return p
+        p = os.path.dirname(p)
+    return ""
+
+
 def pick_asset(assets, kind):
     pat = {"windows": r"-windows-setup\.exe$", "macos": r"-macos\.dmg$", "deb": r"\.deb$", "rpm": r"\.rpm$"}.get(kind)
     if not pat:
@@ -115,6 +127,7 @@ class Updater:
         kind = install_kind()
         newer = is_newer(s.get("latest"), __version__)
         can = newer and (kind in ("windows", "deb", "rpm") and bool(s.get("asset")) or
+                         kind == "macos" and bool(s.get("asset")) and bool(mac_app_path()) or
                          kind == "docker" and bool(self.cfg.get("update_webhook") or self._portainer_ok()))
         return {"available": newer, "latest": s.get("latest", ""), "current": __version__, "kind": kind, "url": s.get("url", PAGE),
                 "notes": s.get("notes", ""), "checked": s.get("checked", 0), "error": s.get("error", ""),
@@ -218,6 +231,29 @@ class Updater:
             raise RuntimeError("скачано %d из %d байт" % (done, total))
         return dest
 
+    def _install_mac(self, dmg):
+        """Монтирует .dmg и запускает отдельный сценарий: он останавливает демон и значок, заменяет приложение и запускает его."""
+        dest = mac_app_path()
+        if not dest:
+            raise RuntimeError("не определён путь к ydsync.app")
+        self.busy = "открываю образ"
+        mnt = tempfile.mkdtemp(prefix="ydsync-mnt-")
+        r = subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint", mnt, dmg],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError("не удалось открыть образ: " + ((r.stderr or r.stdout).strip().splitlines() or ["код %d" % r.returncode])[-1][:150])
+        src = os.path.join(mnt, "ydsync.app")
+        script = os.path.join(src, "Contents", "Resources", "mac-install.sh")
+        if not os.path.isfile(script):
+            subprocess.run(["hdiutil", "detach", mnt, "-force"], capture_output=True)
+            raise RuntimeError("в образе нет сценария установки")
+        tmp = os.path.join(tempfile.gettempdir(), "ydsync-mac-install.sh")
+        shutil.copyfile(script, tmp)
+        self.busy = "перезапуск"
+        self.msg = "заменяю приложение; ydsync запустится сам (журнал: ~/Library/Logs/ydsync-install.log)"
+        subprocess.Popen(["/bin/bash", tmp, src, dest, mnt], start_new_session=True, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def _install(self, kind):
         try:
             if kind == "docker" and not self.cfg.get("update_webhook"):
@@ -244,6 +280,9 @@ class Updater:
                 except OSError:
                     subprocess.Popen(args, creationflags=flags, close_fds=True)
                 self.msg = "установщик запущен; ydsync перезапустится сам"
+                return
+            if kind == "macos":
+                self._install_mac(path)
                 return
             if kind == "deb":
                 cmd, manual = ["pkexec", "dpkg", "-i", path], "sudo apt install %s" % path
