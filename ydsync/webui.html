@@ -1626,7 +1626,23 @@ $("fsnew").addEventListener("click", async () => {
 });
 $("fsok").addEventListener("click", () => { fsDone(fsResult()); $("fsbox").style.display = "none"; });
 $("fscancel").addEventListener("click", () => { $("fsbox").style.display = "none"; });
-let setFields = [];
+let setFields = [], idxTimer = null;
+async function renderIndexBox(box) {
+  clearTimeout(idxTimer);
+  let j; try { j = await api("/api/index_info"); } catch (e) { return; }
+  box.innerHTML = "";
+  const busy = j.state === "pending" || j.state === "running";
+  box.append(h("div", {text: "Папок, которые ещё не прочитаны из облака: " + j.left + (busy ? ". Идёт чтение." : (j.left ? "" : ". Весь диск прочитан.")) }));
+  box.append(h("small", {text: "Нужно для поиска по всему диску и точных значков папок «скачано полностью». Файлы при этом не скачиваются."}));
+  const row = h("div", {style: "margin-top:6px"});
+  if (busy) row.append(h("button", {text: "Остановить чтение", on: {click: async () => { await api("/api/index_all", {stop: true}); renderIndexBox(box); }}}));
+  else row.append(h("button", {text: "Прочитать непрочитанные папки", disabled: !j.left, on: {click: async () => {
+    if (!confirm("Демон прочитает непрочитанные папки диска: " + j.left + " шт. (около 8 папок в секунду, для больших дисков это час-два) и нагрузит лимит API. Остановить можно в любой момент. Начать?")) return;
+    await api("/api/index_all", {}); toast("Чтение диска запущено. Прогресс виден в состоянии демона."); refreshStatus(); renderIndexBox(box);
+  }}}));
+  box.append(row);
+  if (busy && tab === "set") idxTimer = setTimeout(() => renderIndexBox(box), 4000);
+}
 const setOpen = {};                      // какие группы настроек раскрыты: помним между перезагрузками списка
 async function loadSettings() {
   const j = await api("/api/settings"), box = $("setbox"); setFields = j.fields; box.innerHTML = "";
@@ -1648,6 +1664,10 @@ async function loadSettings() {
     groupBox(f.group || "Прочее").append(h("div", {class: "fld"}, h("label", {text: f.label + (f.restart ? " ⟳" : "")}), inp, pick,
       f.locked ? h("small", {class: "lock", text: f.locked}) : (f.hint ? h("small", {text: f.hint}) : null)));
   }
+  const ix = h("details", {class: "sgrp"}, h("summary", {text: "Чтение всего диска"}));
+  const ib = h("div", {class: "fld"}); ix.append(ib); ix.open = "Чтение всего диска" in setOpen ? setOpen["Чтение всего диска"] : false;
+  ix.addEventListener("toggle", () => { setOpen["Чтение всего диска"] = ix.open; });
+  box.append(ix); renderIndexBox(ib);
 }
 $("setsave").addEventListener("click", async () => {
   const values = {};

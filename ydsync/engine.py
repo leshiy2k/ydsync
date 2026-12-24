@@ -121,6 +121,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.last_trash = time.time() - cfg.get("trash_poll_minutes", 60) * 60 + 120   # первый раз через пару минут
         self.trash_removed = 0
         self.index_mode = False        # при чтении всего диска заходим и в невыбранные папки
+        self.index_cancel = threading.Event()      # «Остановить» чтение всего диска: обход выходит, не трогая остальную работу
         self.index_state = "idle"      # idle / pending / running / done: чтение всех папок диска для поиска
         self.prio = []                 # приоритетные задачи на скачивание (кнопка «Скачать»)
         self.prio_lock = threading.Lock()
@@ -136,7 +137,17 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         except Exception:
             pass
 
+    def stop_index_all(self):
+        """Остановить чтение всего диска: уже прочитанное остаётся, непрочитанное можно дочитать позже."""
+        if self.index_state in ("pending", "running"):
+            self.index_cancel.set()
+            if self.index_state == "pending":
+                self.index_state = "idle"
+                self.index_cancel.clear()
+        self.index_tries = 0
+
     def request_index_all(self):
+        self.index_cancel.clear()
         self.index_tries = 0
         if self.index_state not in ("pending", "running"):
             self.index_state = "pending"
@@ -155,6 +166,11 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
             self.scan(targets)
         finally:
             self.index_mode = False
+        if self.index_cancel.is_set():
+            self.index_cancel.clear()
+            self.index_state, self.index_tries = "idle", 0
+            log.info("чтение всего диска остановлено пользователем")
+            return
         if self.interrupt.is_set() or self.fatal or self.errors or self.db.has_unscanned() or "/" not in self.scanned:
             self.index_state = "pending" if self.index_tries < 5 else "idle"     # не зацикливаться на недоступных папках
             return
@@ -485,7 +501,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
                     q.task_done()
                     return
                 try:
-                    if not self.fatal and not self.interrupt.is_set():
+                    if not self.fatal and not self.interrupt.is_set() and not self.index_cancel.is_set():
                         self.scan_cur[threading.get_ident()] = t[0]
                         for sub in self.scan_dir(*t):
                             q.put((sub, True))

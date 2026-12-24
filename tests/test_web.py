@@ -498,6 +498,34 @@ class TestAuthAndConfig(unittest.TestCase):
         self.assertEqual(cfgmod._mini_toml('s = "a#b"'), {"s": "a#b"})
 
 
+class TestIndexAllStop(TestWeb):
+    def test_info_and_stop(self):
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        info = self.get("/api/index_info")
+        self.assertGreater(info["left"], 0)
+        self.assertEqual(info["state"], "idle")
+        # остановка до начала чтения: состояние сразу idle, ничего не висит
+        self.post("/api/index_all")
+        self.assertEqual(self.get("/api/index_info")["state"], "pending")
+        self.post("/api/index_all", {"stop": True})
+        self.assertEqual(self.get("/api/index_info")["state"], "idle")
+        # остановка во время чтения: обход выходит, прочитанное остаётся, непрочитанное можно дочитать
+        self.post("/api/index_all")
+        self.eng.index_cancel.set()
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.eng.index_state, "idle")
+        self.assertFalse(self.eng.index_cancel.is_set())
+        self.assertGreater(self.get("/api/index_info")["left"], 0)
+        self.post("/api/index_all")
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.get("/api/index_info")["left"], 0)
+        self.assertEqual(self.eng.index_state, "done")
+
+
 class TestWebHistorySearchTrash(TestWeb):
     def test_history_search_index_trash(self):
         self.post("/api/select", {"path": "/a", "selected": True})

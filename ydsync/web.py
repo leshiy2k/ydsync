@@ -588,6 +588,11 @@ class App:
         return {"items": items, "truncated": truncated, "unscanned": un,
                 "index_state": self.eng.index_state, "dirs_known": len(self.eng.scanned)}
 
+    def index_info(self):
+        """Чтение всего диска (для поиска и точных значков папок): сколько папок ещё не прочитано и что делает демон."""
+        return {"state": self.eng.index_state, "left": self.db.unscanned_count() + (0 if "/" in self.eng.scanned else 1),
+                "known": len(self.eng.scanned)}
+
     def history(self, path):
         rows = self.db.events_for(norm(path))
         return {"items": [{"ts": r["ts"], "kind": r["kind"], "path": r["path"], "info": r["info"]} for r in rows]}
@@ -1429,6 +1434,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.failed_list())
                 if u.path == "/api/update":
                     return self._send(200, app.upd.view())
+                if u.path == "/api/index_info":
+                    return self._send(200, app.index_info())
                 if u.path == "/api/status":
                     return self._send(200, app.status())
                 if u.path == "/api/settings":
@@ -1569,7 +1576,10 @@ def make_handler(app, user, password):
                         raise ValueError("paths")
                     return self._send(200, app.empty_delete(paths[:2000]))
                 elif path == "/api/index_all":
-                    app.eng.request_index_all()
+                    if body.get("stop"):
+                        app.eng.stop_index_all()
+                    else:
+                        app.eng.request_index_all()
                 elif path == "/api/archive/restore" or path == "/api/archive/purge":
                     from . import archive
                     rels = body.get("rels")
