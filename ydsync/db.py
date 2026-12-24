@@ -464,6 +464,13 @@ class DB:
     def noup_all(self):
         return {r["path"]: (r["size"], r["mtime"]) for r in self.q("SELECT path,size,mtime FROM noup", fresh=False)}
 
+    def noup_count(self) -> int:
+        r = self.q("SELECT COUNT(*) AS n FROM noup", fresh=False)
+        return int(r[0]["n"]) if r else 0
+
+    def noup_list(self, limit: int):
+        return self.q("SELECT path,size,mtime FROM noup ORDER BY path LIMIT ?", (limit,), fresh=False)
+
     def noup_del(self, p: str) -> None:
         self.x("DELETE FROM noup WHERE path=?", (p,))
 

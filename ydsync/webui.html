@@ -125,7 +125,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <button id="halt" class="danger" title="Мгновенно прервать всё: ничего не удаляется, не скачивается и не выгружается, пока не нажмёшь «Продолжить»">⛔ Остановить демон!</button>
     <button id="rescan" title="Полный обход выбранных папок прямо сейчас">Обновить сейчас</button>
   </div>
-  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a></div>
+  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a> <a class="chip" id="noupink" style="cursor:pointer;color:var(--acc);display:none" title="Файлы, которые не выгружаются в облако"></a></div>
   <div id="failpanel" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--bd,#8884);border-radius:6px;padding:6px;margin:4px 0"></div>
   <div class="top" style="margin-top:2px"><span class="chip" id="scaninfo" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
   <div class="bar"><i id="barfill"></i></div>
@@ -343,6 +343,8 @@ async function refreshStatus() {
     $("barfill").style.width = pct + "%";
     $("totals").textContent = "Скачано " + t.done_files + " из " + t.sel_files + " файлов · " + fmt(t.done_bytes) + " из " + fmt(t.sel_bytes) + " (" + pct.toFixed(1) + "%)" +
       (qn.files ? " · в очереди " + qn.files : "");
+    $("noupink").style.display = s.noup ? "" : "none";
+    $("noupink").textContent = "не выгружаются: " + (s.noup || 0);
     $("failink").style.display = s.failed ? "" : "none";
     $("failink").textContent = (failOpen ? "▾ " : "▸ ") + "не скачивается: " + s.failed;
     if (!s.failed && failOpen) { failOpen = false; $("failpanel").style.display = "none"; }
@@ -480,6 +482,42 @@ function tip(e) {
   if (e.type === "dir" && e.scanned) return e.files + " файлов, " + fmt(e.bytes) + (e.selected || e.pinned || e.partial ? " · скачано " + e.local_files + " (" + fmt(e.local_bytes) + ")" : "");
   return stIcon(e)[1] + (e.pinned ? " · закреплено 📌" : "");
 }
+async function showNoUp() {
+  let j;
+  try { j = await api("/api/noup"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
+  const old = $("noupbox"); if (old) old.remove();
+  const checks = new Map();
+  const cnt = h("span", {class: "meta", text: ""});
+  const back = h("button", {class: "pri", text: "Вернуть к выгрузке отмеченные", disabled: true});
+  const upd = () => { let n = 0; for (const [, c] of checks) if (c.checked) n++; cnt.textContent = "Отмечено: " + n; back.disabled = !n; };
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
+  for (const it of j.items) {
+    const c = h("input", {type: "checkbox"}); checks.set(it.path, c); c.addEventListener("change", upd);
+    body.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c,
+      h("span", {text: it.path + (it.size != null ? "  (" + fmt(it.size) + ")" : "")})));
+  }
+  if (!j.items.length) body.append(h("div", {class: "empty", text: "Список пуст"}));
+  const all = h("input", {type: "checkbox"});
+  all.addEventListener("change", () => { for (const [, c] of checks) c.checked = all.checked; upd(); });
+  back.addEventListener("click", async () => {
+    const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
+    if (!paths.length || !confirm("Вернуть к выгрузке файлов: " + paths.length + "?\nОни уйдут в облако при ближайшем проходе (если включена выгрузка).")) return;
+    try { await api("/api/noup_back", {paths}); } catch (e) { alert("Ошибка: " + e.message); return; }
+    box.remove(); refreshStatus(); showNoUp();
+  });
+  const box = h("div", {id: "noupbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
+    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
+      h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("b", {text: "Не выгружаются в облако: " + j.total + (j.total > j.items.length ? " (показаны первые " + j.items.length + ")" : "")}),
+        h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      h("div", {style: "padding:8px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, back),
+      body));
+  box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
+  document.body.append(box);
+  upd();
+}
+$("noupink").addEventListener("click", showNoUp);
 async function showPendingUp() {
   let j;
   try { j = await api("/api/pending_up"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }

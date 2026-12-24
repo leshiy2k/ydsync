@@ -211,6 +211,28 @@ class App:
         return {"total": len(paths), "truncated": len(paths) > limit, "items": paths[:limit],
                 "blocked_upload": up.blocked_upload, "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))[:300]}
 
+    def noup_list(self, limit=20000):
+        """Файлы, которые не выгружаются в облако (отмечены «не выгружать» или оставлены на устройстве после удаления в облаке)."""
+        rows = self.eng.db.noup_list(limit)
+        return {"total": self.eng.db.noup_count(),
+                "items": [{"path": r["path"], "size": r["size"], "mtime": r["mtime"]} for r in rows]}
+
+    def noup_back(self, paths, everything=False):
+        """Вернуть файлы к обычной выгрузке: убрать из списка «не выгружать». Выгрузка подхватит их при следующем проходе."""
+        db, up = self.eng.db, self.eng.up
+        if everything:
+            paths = [r["path"] for r in db.noup_list(10 ** 7)]
+        n = 0
+        with self.lock:
+            for raw in paths[:200000]:
+                p = norm(raw)
+                db.noup_del(p)
+                n += 1
+        up.last_scan = 0.0                          # ближайший цикл заново обойдёт устройство и увидит вернувшиеся файлы
+        if self.cfg.get("upload_enabled"):
+            self.eng.request_cycle()
+        return {"done": n, "left": db.noup_count()}
+
     def _local_dir_exists(self, path):
         try:
             lp = self.eng.root if path == "/" else self.eng.local_path(path)
@@ -1205,6 +1227,7 @@ class App:
             "errors_api": {"429": st["429"], "5xx": st["5xx"], "net": st["net"]},
             "errors": eng.errors, "fatal": eng.fatal, "blocked_delete": eng.blocked_delete, "held_remote": len(eng.held_remote()),
             "archive_alert": (lambda a: {"n": a[0], "limit": a[1], "keep_days": int(self.cfg.get("archive_keep_days") or 0)} if a else None)(eng.archive_alert()),
+            "noup": self.db.noup_count(),
             "upload": {"enabled": bool(self.cfg.get("upload_enabled")), "pending": eng.up.pending,
                        "blocked_upload": eng.up.blocked_upload, "blocked_delete": eng.up.blocked_up_delete,
                        "files": eng.up_files, "bytes": eng.up_bytes,
@@ -1423,6 +1446,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
                 if u.path == "/api/pending_up":
                     return self._send(200, app.pending_up())
+                if u.path == "/api/noup":
+                    return self._send(200, app.noup_list())
                 if u.path == "/api/trash_import":
                     return self._send(200, dict(app.eng.trash_imp))
                 if u.path == "/api/log":
@@ -1485,6 +1510,9 @@ def make_handler(app, user, password):
                     app.places_set(body["path"], body["dir"], bool(body.get("move", True)))
                 elif path == "/api/places/remove":
                     app.places_remove(body["path"], bool(body.get("move", True)))
+                elif path == "/api/noup_back":
+                    self._send(200, app.noup_back(body.get("paths") or [], bool(body.get("all"))))
+                    return
                 elif path == "/api/halt":
                     app.eng.halt(True)
                 elif path == "/api/resume":

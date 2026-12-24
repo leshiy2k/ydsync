@@ -1008,6 +1008,22 @@ class TestPendingAct(TestWeb):
         with self.assertRaises(urllib.error.HTTPError):
             self.post("/api/pending_act", {"paths": paths, "action": "boom"})
 
+    def test_noup_list_and_back(self):
+        base, paths = self._mk()
+        self.post("/api/pending_act", {"paths": paths[:2], "action": "skip"})
+        j = self.get("/api/noup")
+        self.assertEqual(j["total"], 2)
+        self.assertEqual([i["path"] for i in j["items"]], sorted(paths[:2]))
+        self.assertEqual(self.get("/api/status")["noup"], 2)
+        self.eng.up.last_scan = time.time()
+        r = self.post("/api/noup_back", {"paths": [paths[0]]})
+        self.assertEqual(r, {"done": 1, "left": 1})
+        self.assertNotIn(paths[0], self.eng.db.noup_all())
+        self.assertIn(paths[1], self.eng.db.noup_all())
+        self.assertEqual(self.eng.up.last_scan, 0.0)          # ближайший проход заново обойдёт устройство
+        r = self.post("/api/noup_back", {"all": True})
+        self.assertEqual(r["left"], 0)
+
     def test_traversal_paths_ignored(self):
         base, paths = self._mk()
         outside = os.path.join(os.path.dirname(self.eng.root), "outside.txt")
