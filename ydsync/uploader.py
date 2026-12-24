@@ -317,8 +317,13 @@ class Uploader:
             return
         self.make_empty_dirs()
         if len(new) > cfg["max_upload"] and not self.ok_big_upload:
-            log.error("новых папок к выгрузке %d файлов, это больше max_upload=%d: решит полный проход", len(new), cfg["max_upload"])
+            self.blocked_upload = len(new)
+            log.error("к выгрузке %d файлов в новых папках, это больше max_upload=%d; подтверди в веб-интерфейсе", len(new), cfg["max_upload"])
+            self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
+            self.pending_ver += 1
             return
+        self.ok_big_upload = False
+        self.blocked_upload = 0
         log.info("новые папки, которых нет в облаке: выгружаю %d файлов, не дожидаясь полного обхода облака", len(new))
         self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
         self.pending_ver += 1

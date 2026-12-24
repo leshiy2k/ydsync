@@ -235,6 +235,10 @@ class App:
             wv = self._wanted_counts(p, key[5:])
             if wv is not None:
                 e["wanted_files"], e["wanted_left"] = wv
+                # выбраны по отдельности все файлы папки, а сама папка нет: при включённом «сворачивании» это то же,
+                # что выбрана целиком (свернётся после полного прохода), значок как у полностью выбранной
+                if scanned and self.cfg.get("selection_compact") and wv[0] and wv[0] == e.get("files"):
+                    e["all_wanted"] = True
         dt = time.monotonic() - t0
         ttl = min(30.0, dt * 10) if dt > 0.05 else 0.0
         if partial and "wanted_files" not in e:
@@ -404,7 +408,15 @@ class App:
             self.eng.refresh_dir(path)          # в фоне: интерфейс сам подхватит изменения при следующем опросе
         except Exception:
             log.exception("обновление папки")
-        items = items + self.local_only(path, items)
+        lo = self.local_only(path, items)
+        if lo and self.cfg.get("upload_enabled"):
+            # новое на устройстве замечено сразу при чтении папки: родителям значок «ждёт выгрузки» не дожидаясь прохода выгрузки
+            up = self.eng.up
+            add = {posixpath.join(path, it["name"]) for it in lo} - up.pending_paths
+            if add:
+                up.pending_paths |= add
+                up.pending_ver += 1
+        items = items + lo
         pre = self._prefetch([posixpath.join(path, it["name"]) for it in items])
         out = [self.entry(path, it, pre=pre) for it in items]
         out = [e for e in out if e["name"] not in ("", ".", "..") and "/" not in e["name"] and norm(e["path"]) != norm(path)]       # пустое имя/"." давало путь самой папки и зацикливало дерево

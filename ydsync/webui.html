@@ -465,6 +465,7 @@ function stIcon(e) {
     if (pu) return ["⬆", "Ждёт выгрузки в облако: " + pu];
     if (!inUse) return ["☁️", "Только в облаке"];
     if (e.scanned && e.files === 0) return ["✅", "Синхронизируется (пустая)"];
+    if (e.partial && e.all_wanted) return ["✅", "Синхронизировано полностью (все файлы выбраны по отдельности)"];
     if (e.partial) return ["✔", "Синхронизировано частично: всё выбранное скачано (файлов: " + (e.wanted_files || 0) + (e.scanned ? " из " + e.files : "") + ")", "part"];
     return ["✅", "Синхронизировано полностью"];
   }
@@ -501,6 +502,9 @@ async function showPendingUp() {
   document.body.append(box);
 }
 const selEntries = () => items.filter(e => sel.has(e.path));
+// для кнопок «Скопировать ссылку», «Сохранить на компьютере», «Скачать»: если справа ничего не выбрано, действуют на открытую папку
+const curEntry = () => { if (cur === "/" || searchQ) return null; const k = kids[parentOf(cur)]; return (k && k.find(x => x.path === cur)) || null; };
+const actEntries = () => { const r = selEntries(); if (r.length) return r; const c = curEntry(); return c ? [c] : []; };
 const reload = async () => { treeJson = ""; await loadTree(true); refreshStatus(); };
 
 // --- дерево слева ---
@@ -540,6 +544,7 @@ function renderTree() {
   };
   add("/", "Яндекс.Диск", null, 0);
   T.scrollTop = keep;
+  updSel();                                        // кнопки зависят от записи открытой папки в дереве
   // выбранную папку показываем только при смене выбора; при фоновом обновлении не возвращаем прокрутку к ней
   const s = (treeShown !== cur) ? T.querySelector(".sel") : null; treeShown = cur;
   if (s) { const r = s.getBoundingClientRect(), t = T.getBoundingClientRect(); if (r.top < t.top || r.bottom > t.bottom) s.scrollIntoView({block: "nearest"}); }
@@ -652,11 +657,12 @@ function updSel() {
   const es = selEntries(), n = es.length;
   let bytes = 0; for (const e of es) bytes += e.type === "file" ? (e.size || 0) : (e.scanned ? (e.bytes || 0) : 0);
   $("xstatus").textContent = n ? "Выбрано элементов: " + n + (bytes ? ". Размер: " + fmt(bytes) : "") : "Элементов: " + items.length;
-  const loc = es.some(e => e.local_only), all = n > 0 && es.every(e => e.selected);
-  $("tbLink").disabled = n !== 1 || loc;
-  $("tbSync").disabled = !n || loc;
+  const ae = actEntries(), an = ae.length;
+  const loc = ae.some(e => e.local_only), all = an > 0 && ae.every(e => e.selected);
+  $("tbLink").disabled = an !== 1 || loc;
+  $("tbSync").disabled = !an || loc;
   $("tbSync").textContent = all ? "☁ Оставить только в облаке" : "💾 Сохранить на компьютере";
-  $("tbDl").disabled = !n || loc;
+  $("tbDl").disabled = !an || loc;
   $("tbDel").disabled = !n;
   $("tbPaste").style.display = clip ? "" : "none";
   if (clip) $("tbPaste").textContent = "📋 Вставить (" + clip.paths.length + ")";
@@ -916,9 +922,9 @@ $("list").addEventListener("contextmenu", ev => { ev.preventDefault(); sel = new
 $("bBack").addEventListener("click", () => histGo(-1));
 $("bFwd").addEventListener("click", () => histGo(1));
 $("bUp").addEventListener("click", goUp);
-$("tbLink").addEventListener("click", () => { const es = selEntries(); if (es.length === 1) copyLink(es[0]); });
-$("tbSync").addEventListener("click", () => { const es = selEntries(); if (es.length) setSync(es, !es.every(e => e.selected)); });
-$("tbDl").addEventListener("click", () => { const es = selEntries(); if (es.length) downloadNow(es.map(e => e.path)); });
+$("tbLink").addEventListener("click", () => { const es = actEntries(); if (es.length === 1) copyLink(es[0]); });
+$("tbSync").addEventListener("click", () => { const es = actEntries(); if (es.length) setSync(es, !es.every(e => e.selected)); });
+$("tbDl").addEventListener("click", () => { const es = actEntries(); if (es.length) downloadNow(es.map(e => e.path)); });
 $("tbNew").addEventListener("click", newDir);
 $("tbReread").addEventListener("click", async () => {
   if (cur === "/") { toast("Для корня используйте «Обновить сейчас»"); return; }

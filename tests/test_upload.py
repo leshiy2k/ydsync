@@ -2190,3 +2190,21 @@ class TestNewDirBeforeFirstWalk(Up):
         self.eng.interrupt.clear()
         self.eng.cycle(full=False)
         self.assertNotIn("/old/g.txt", self.fake.files)
+
+    def test_big_new_folder_waits_for_confirm_then_uploads(self):
+        self.cfg["max_upload"] = 2
+        for i in range(4):
+            self.write("/zz/f%d.txt" % i, b"x%d" % i)
+        self.eng.db.meta_set("last_full", 0)
+        self.eng.up.unindexed_last = 0.0
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.eng.up.blocked_upload, 4)
+        self.assertIn("/zz/f0.txt", self.eng.up.pending_paths)   # родительские папки получат значок «ждёт выгрузки»
+        self.assertFalse([p for p in self.fake.files if p.startswith("/zz/")])
+        self.eng.up.confirm_upload()                       # «Выгрузить» в плашке
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(sorted(p for p in self.fake.files if p.startswith("/zz/")), ["/zz/f%d.txt" % i for i in range(4)])
+        self.assertFalse(self.eng.up.ok_big_upload)        # разрешение разовое
+        self.assertEqual(self.eng.up.blocked_upload, 0)

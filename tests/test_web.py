@@ -913,3 +913,46 @@ class TestPendingUp(TestWeb):
         self.assertEqual(j["total"], 3)
         self.assertEqual(j["items"], ["/a/new/1.txt", "/a/new/2.txt", "/a/x.txt"])
         self.assertEqual(dict(map(tuple, j["folders"])), {"/a/new": 2, "/a": 1})
+
+
+class TestParentsMarkedOnLocalOnly(TestWeb):
+    def test_listing_local_only_marks_ancestors_pending(self):
+        import os
+        self.cfg["upload_enabled"] = True
+        os.makedirs(os.path.join(self.eng.root, "a", "sub", "новая"))
+        self.get("/api/tree?path=" + urllib.parse.quote("/a/sub"))
+        top = {e["name"]: e for e in self.get("/api/tree?path=/")["items"]}
+        self.assertGreaterEqual(top["a"]["pend_up"], 1)
+
+
+class TestAllWantedWhenCompact(TestWeb):
+    def _entry(self):
+        import time
+        for _ in range(20):
+            e = {x["name"]: x for x in self.get("/api/tree?path=/a")["items"]}["sub"]
+            if "wanted_files" in e:
+                return e
+            time.sleep(0.3)
+        return e
+
+    def test_all_files_selected_individually_counts_as_full_when_compact(self):
+        self.cfg["selection_compact"] = True
+        self.post("/api/select", {"path": "/a/sub/f2.txt", "selected": True})
+        self.post("/api/select", {"path": "/a/sub/deep/f3.txt", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        for d in ("/a/sub", "/a/sub/deep"):                    # папки прочитаны целиком, как после полного обхода
+            self.eng.scan_dir(d, False, force=True)
+        e = self._entry()
+        self.assertTrue(e["partial"])
+        self.assertTrue(e.get("all_wanted"), e)
+
+    def test_not_marked_without_compact(self):
+        self.cfg["selection_compact"] = False
+        self.post("/api/select", {"path": "/a/sub/f2.txt", "selected": True})
+        self.post("/api/select", {"path": "/a/sub/deep/f3.txt", "selected": True})
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        for d in ("/a/sub", "/a/sub/deep"):
+            self.eng.scan_dir(d, False, force=True)
+        self.assertFalse(self._entry().get("all_wanted"))
