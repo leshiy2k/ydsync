@@ -250,6 +250,80 @@ class Uploader:
         if used_ok and eng.interrupt.is_set():
             self.ok_big_delete = True      # прервали посреди удалений: подтверждение не теряем, докончим в следующем проходе
 
+    # ---------- новые папки до первого полного обхода облака ----------
+    MAX_META = 300                 # проверок «есть ли папка в облаке» за один проход
+
+    def unindexed_due(self):
+        return time.time() - getattr(self, "unindexed_last", 0.0) >= 120
+
+    def run_unindexed(self):
+        """Пока полный обход облака не закончился, индекс неполный и обычная выгрузка ждёт. Но папка, созданная
+        на устройстве, которой в облаке нет (спросили у Яндекса напрямую), заведомо вся новая: выгружаем её сразу.
+        Папки, которые в облаке есть, и любые файлы в уже существующих папках ждут полного обхода."""
+        with self.run_lock:
+            self.running = True
+            try:
+                self.unindexed_last = time.time()
+                self._run_unindexed()
+            except ScanAborted:
+                log.info("поиск новых папок прерван")
+            finally:
+                self.running = False
+
+    def _run_unindexed(self):
+        eng, cfg = self.eng, self.eng.cfg
+        if not os.path.isdir(eng.root):
+            return
+        self.new_dirs = {}
+        noup = eng.db.noup_all()
+        new, budget = [], [self.MAX_META]
+
+        def visit(d):
+            lp = eng.root if d == "/" else eng.local_path(d)
+            if eng.offline(d) or not os.path.isdir(lp):
+                return
+            if eng.interrupt.is_set():
+                raise ScanAborted()
+            names = {posixpath.basename(n["path"]) for n in eng.db.children(d)}
+            rev = eng.cloud_rev(d, names)
+            try:
+                entries = list(os.scandir(lp))
+            except OSError:
+                return
+            for e in entries:
+                if skip_name(e.name):
+                    continue
+                try:
+                    if not e.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                cname = rev.get(eng.rev_key(e.name), e.name)
+                p = posixpath.join(d, cname)
+                if eng.sel.excluded(p):
+                    continue
+                if cname in names:
+                    visit(p)                                   # папка есть в индексе облака: ищем новое глубже
+                    continue
+                if budget[0] <= 0:
+                    return
+                budget[0] -= 1
+                if eng.api.meta(p) is None:                    # спросили облако напрямую: папки там нет, всё внутри новое
+                    self._walk_new(p, e.path, noup, new, {}, sel_path=p)
+                # иначе папка есть в облаке, просто индекс ещё не дошёл до неё: решит полный обход
+
+        visit("/")
+        if not new and not self.new_dirs:
+            return
+        self.make_empty_dirs()
+        if len(new) > cfg["max_upload"] and not self.ok_big_upload:
+            log.error("новых папок к выгрузке %d файлов, это больше max_upload=%d: решит полный проход", len(new), cfg["max_upload"])
+            return
+        log.info("новые папки, которых нет в облаке: выгружаю %d файлов, не дожидаясь полного обхода облака", len(new))
+        self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
+        self.pending_ver += 1
+        self.do_uploads(new)
+
     # ---------- поиск изменений ----------
     def scan_dirs(self, dirs):
         """Точечная проверка: только указанные папки (и всё удалённое под ними)."""

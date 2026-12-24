@@ -2167,3 +2167,26 @@ class TestHalt(Up):
         self.assertEqual(self.eng.db.meta_get("halted"), "0")
         self.eng.cleanup(force=True)
         self.assertFalse(os.path.exists(self.lp("/zz/mine.txt")))
+
+
+class TestNewDirBeforeFirstWalk(Up):
+    """До первого полного обхода облака обычная выгрузка ждёт; папка, которой в облаке нет, уходит сразу."""
+
+    def test_new_folder_uploads_but_existing_folder_waits(self):
+        self.write("/zz/n.txt", b"new!")                       # такой папки в облаке нет
+        self.write("/a/mine.txt", b"mine")                      # папка есть в облаке, файл новый: ждёт полного обхода
+        self.eng.db.meta_set("last_full", 0)
+        self.eng.up.unindexed_last = 0.0
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.fake.files.get("/zz/n.txt"), b"new!")
+        self.assertNotIn("/a/mine.txt", self.fake.files)
+
+    def test_folder_that_exists_in_cloud_is_not_taken(self):
+        self.fake.put("/old/f.txt", b"cloud")                   # есть в облаке, в индексе ещё нет
+        self.write("/old/g.txt", b"local")
+        self.eng.db.meta_set("last_full", 0)
+        self.eng.up.unindexed_last = 0.0
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertNotIn("/old/g.txt", self.fake.files)

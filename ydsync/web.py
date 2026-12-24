@@ -139,6 +139,17 @@ class App:
                 self.cache.pop(k, None)
         return items, "cloud"
 
+    def pending_up(self, limit=5000):
+        """Файлы и папки на устройстве, ещё не выгруженные в облако (в том числе ждущие подтверждения max_upload)."""
+        up = self.eng.up
+        paths = sorted(up.pending_paths)
+        folders = {}
+        for p in paths:
+            d = posixpath.dirname(p) or "/"
+            folders[d] = folders.get(d, 0) + 1
+        return {"total": len(paths), "truncated": len(paths) > limit, "items": paths[:limit],
+                "blocked_upload": up.blocked_upload, "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))[:300]}
+
     def _local_dir_exists(self, path):
         try:
             lp = self.eng.root if path == "/" else self.eng.local_path(path)
@@ -1337,6 +1348,8 @@ def make_handler(app, user, password):
                     return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
                 if u.path in ("/api/trash/clear", "/api/archive/clear"):
                     return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
+                if u.path == "/api/pending_up":
+                    return self._send(200, app.pending_up())
                 if u.path == "/api/trash_import":
                     return self._send(200, dict(app.eng.trash_imp))
                 if u.path == "/api/log":

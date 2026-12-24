@@ -1687,6 +1687,18 @@ class Engine:
                     log.error("выгрузка: %s", e)
                 finally:
                     self.up.running = False
+            elif (self.cfg.get("upload_enabled") and not first_walk_done and not self.dry and not self.fatal
+                  and not self.interrupt.is_set() and self.up.unindexed_due()):
+                # индекс облака ещё неполный, обычная выгрузка ждёт; новые папки, которых в облаке заведомо нет, идут сразу
+                self.phase = "выгрузка новых папок"
+                self.up.running = True
+                try:
+                    self.up.run_unindexed()
+                except ApiError as e:
+                    self.errors += 1
+                    log.error("выгрузка новых папок: %s", e)
+                finally:
+                    self.up.running = False
             self.phase = "обход облака"
             self.scan(list(targets.items()))
         finally:

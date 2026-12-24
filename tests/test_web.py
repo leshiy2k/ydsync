@@ -904,3 +904,12 @@ class TestLocalOnlyFolder(TestWeb):
         with self.assertRaises(urllib.error.HTTPError) as cm:
             self.get("/api/tree?path=" + urllib.parse.quote("/нигде"))
         self.assertEqual(cm.exception.code, 404)
+
+
+class TestPendingUp(TestWeb):
+    def test_pending_up_lists_files_with_folder_counts(self):
+        self.eng.up.pending_paths = {"/a/new/1.txt", "/a/new/2.txt", "/a/x.txt"}
+        j = self.get("/api/pending_up")
+        self.assertEqual(j["total"], 3)
+        self.assertEqual(j["items"], ["/a/new/1.txt", "/a/new/2.txt", "/a/x.txt"])
+        self.assertEqual(dict(map(tuple, j["folders"])), {"/a/new": 2, "/a": 1})

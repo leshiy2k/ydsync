@@ -387,7 +387,8 @@ async function refreshStatus() {
   const u = s.upload || {};
   if (u.blocked_upload) b.append(h("div", {class: "banner"},
     "К выгрузке в облако " + u.blocked_upload + " файлов — больше лимита безопасности (max_upload). ",
-    h("button", {text: "Выгрузить", on: {click: async () => { await api("/api/up_confirm", {what: "upload"}); refreshStatus(); }}})));
+    h("button", {text: "Выгрузить", on: {click: async () => { await api("/api/up_confirm", {what: "upload"}); refreshStatus(); }}}), " ",
+    h("button", {text: "Показать список", on: {click: () => showPendingUp()}})));
   if (u.blocked_delete) b.append(h("div", {class: "banner"},
     "На устройстве пропало " + u.blocked_delete + " файлов, удалить их в облаке (корзина)? Больше лимита max_upload_delete. ",
     h("button", {text: "Удалить в облаке", on: {click: async () => { if (confirm("Отправить " + u.blocked_delete + " файлов в корзину Диска?")) { await api("/api/up_confirm", {what: "delete"}); refreshStatus(); } }}}), " ",
@@ -477,6 +478,27 @@ function tip(e) {
   if (e.type === "dir" && e.scanned && e.files === 0) return "Пустая папка";
   if (e.type === "dir" && e.scanned) return e.files + " файлов, " + fmt(e.bytes) + (e.selected || e.pinned || e.partial ? " · скачано " + e.local_files + " (" + fmt(e.local_bytes) + ")" : "");
   return stIcon(e)[1] + (e.pinned ? " · закреплено 📌" : "");
+}
+async function showPendingUp() {
+  let j;
+  try { j = await api("/api/pending_up"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
+  const old = $("upbox"); if (old) old.remove();
+  const byDir = {};
+  for (const p of j.items) { const d = p.slice(0, p.lastIndexOf("/")) || "/"; (byDir[d] = byDir[d] || []).push(p.slice(p.lastIndexOf("/") + 1)); }
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
+  for (const d of Object.keys(byDir).sort()) {
+    const det = h("details", {}, h("summary", {text: d + " (" + byDir[d].length + ")"}));
+    for (const n of byDir[d]) det.append(h("div", {class: "meta", style: "padding-left:18px", text: n}));
+    body.append(det);
+  }
+  const box = h("div", {id: "upbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
+    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(900px,94vw);height:min(80vh,700px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
+      h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line)"},
+        h("b", {text: "Ждут выгрузки в облако: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
+        h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      body));
+  box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
+  document.body.append(box);
 }
 const selEntries = () => items.filter(e => sel.has(e.path));
 const reload = async () => { treeJson = ""; await loadTree(true); refreshStatus(); };
