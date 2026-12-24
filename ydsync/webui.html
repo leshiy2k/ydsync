@@ -54,6 +54,7 @@ main>section{flex:1;min-height:0;flex-direction:column;display:flex}
 .row{display:grid;grid-template-columns:22px 30px 1fr auto;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line)}
 .row:last-child{border-bottom:0}
 .row input[type=checkbox]{width:19px;height:19px;accent-color:var(--acc);cursor:pointer}
+#emptylist input[type=checkbox],.trow input[type=checkbox]{flex:none;width:19px;min-width:19px;height:19px;accent-color:var(--acc);cursor:pointer}
 .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .name a{cursor:pointer;font-weight:550}
 .name a:hover{color:var(--acc)}
