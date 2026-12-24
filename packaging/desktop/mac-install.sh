@@ -12,7 +12,7 @@ UIDN="$(id -u)"
 for L in io.github.leshiy2k.ydsync io.github.leshiy2k.ydsync.tray; do
   launchctl bootout "gui/$UIDN/$L" 2>/dev/null
 done
-APPS="$DEST/Contents/Resources/app/"
+APPS="$DEST/Contents/"
 pkill -f "$APPS" 2>/dev/null
 for i in $(seq 1 20); do pgrep -f "$APPS" >/dev/null || break; sleep 0.5; done
 pkill -9 -f "$APPS" 2>/dev/null

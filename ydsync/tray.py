@@ -1106,7 +1106,47 @@ def _daemon_later(client):
         tlog("запуск демона: %s" % e)
 
 
+def mac_bootstrap():
+    """macOS, собранное приложение. Главный исполняемый файл ydsync.app — сам трей (запуск через скрипт и exec
+    прячет значок в macOS 26). Поэтому то, что раньше делал скрипт запуска, делаем здесь.
+    Возвращает True, если запуск закончен (приложение ставит себя в «Программы»)."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return False
+    exe = os.path.realpath(sys.executable)
+    bundle = exe
+    while bundle != "/" and not bundle.endswith(".app"):
+        bundle = os.path.dirname(bundle)
+    if bundle == "/":
+        return False
+    if len(sys.argv) == 1:                               # двойной щелчок в Finder: как раньше с --open
+        sys.argv.append("--open")
+    if bundle.startswith(("/Volumes/", "/private/var/folders/")):
+        script = os.path.join(bundle, "Contents", "Resources", "mac-install.sh")
+        tmp = os.path.join(tempfile.gettempdir(), "ydsync-mac-install.sh")
+        if os.path.isfile(script):                       # запущено из образа или временной копии: ставим в Программы
+            shutil.copyfile(script, tmp)
+            mnt = os.path.dirname(bundle) if bundle.startswith("/Volumes/") else ""
+            tlog("запуск из %s: устанавливаю в /Applications" % bundle)
+            subprocess.Popen(["/bin/bash", tmp, bundle, "/Applications/ydsync.app", mnt], start_new_session=True,
+                             close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    mark = os.path.join(app_dir(), ".autostart-set")
+    if not os.path.exists(mark):                         # первый запуск: автозапуск демона и значка при входе
+        cli = os.path.join(os.path.dirname(exe), "ydsync")
+        try:
+            r = subprocess.run([cli, "autostart", "on"], capture_output=True, text=True, timeout=60)
+            tlog("автозапуск включён (код %d) %s" % (r.returncode, (r.stdout + r.stderr).strip()[:200]))
+            if r.returncode == 0:
+                os.makedirs(app_dir(), exist_ok=True)
+                open(mark, "w").close()
+        except Exception as e:
+            tlog("автозапуск: %s" % e)
+    return False
+
+
 def main():
+    if mac_bootstrap():
+        return 0
     app = QtWidgets.QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("ydsync")

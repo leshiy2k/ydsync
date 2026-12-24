@@ -151,3 +151,14 @@ class TestMacHeal(unittest.TestCase):
             ok, msg = autostart._mac_on()
             self.assertFalse(ok)
             self.assertFalse(autostart.mac_heal())
+
+
+class TestMacBootstrap(unittest.TestCase):
+    def test_noop_outside_frozen_mac(self):
+        if "PyQt5" not in sys.modules:
+            try:
+                import PyQt5  # noqa: F401
+            except ImportError:
+                self.skipTest("нет PyQt5")
+        from ydsync import tray
+        self.assertFalse(tray.mac_bootstrap())
