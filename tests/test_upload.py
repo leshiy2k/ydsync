@@ -2101,6 +2101,22 @@ class TestAdoptLocalWithoutUpload(Up):
         self.assertIn("+ /a\n", txt)
         self.assertNotIn("/a/x.txt", txt)
 
+    def test_collapse_not_blocked_by_errors_elsewhere(self):
+        from unittest import mock
+        self.cfg["selection_compact"] = True
+        self.rules("+ /a/x.txt\n+ /a/y.txt\n")
+        orig = self.eng.scan
+
+        def scan_with_error(*a, **k):
+            r = orig(*a, **k)
+            self.eng.errors += 1                            # где-то в другом месте обход споткнулся
+            return r
+        with mock.patch.object(self.eng, "scan", scan_with_error):
+            self.cycle(2)
+        txt = open(self.sel_path).read()
+        self.assertIn("+ /a\n", txt)
+        self.assertNotIn("/a/x.txt", txt)
+
     def test_collapse_keeps_rules_when_not_all_selected(self):
         self.cfg["selection_compact"] = True
         self.rules("+ /a/x.txt\n")                          # y.txt не выбран

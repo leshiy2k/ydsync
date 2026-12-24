@@ -62,6 +62,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.alive = set()              # из них те, что в этом цикле нашлись в облаке (повторный запрос не нужен)
         self.rules_dirty = True         # в облаке что-то пропало: пора проверить правила выбора и закрепления
         self.rules_checked = 0.0
+        self._compact_at = 0.0
         self.need_login = False
         self.lu_seen = set()
         self.lu_fail = 0
@@ -974,6 +975,10 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         if full and not self.errors and not self.interrupt.is_set() and not self.fatal:
             self.db.meta_set("last_full", time.time())
             self.db.meta_set("walk_start", 0)               # проход завершён целиком
+        if not self.dry and not self.interrupt.is_set() and (full or time.time() - self._compact_at >= 600):
+            # условия сворачивания проверяются по каждой папке отдельно (обход её подпапок завершён, все файлы выбраны,
+            # исключений нет), поэтому ошибка в другом месте или незавершённый общий обход ему не мешают
+            self._compact_at = time.time()
             try:
                 self.compact_selection()
             except Exception:
