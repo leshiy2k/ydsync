@@ -1,8 +1,6 @@
 import concurrent.futures as cf
-import datetime
 import hashlib
 import json
-import logging
 import os
 import posixpath
 import queue
@@ -12,53 +10,20 @@ import time
 import urllib.error
 
 from . import names as _names
-from .api import ApiError, Cancelled
-from .db import sub_range
+from .api import ApiError
+from .enghelp import GIB, DiskFull, fs_name, log, md5_file, parse_ts  # noqa: F401 (реэкспорт)
+from .engine_rules import RulesMixin
+from .engine_prio import PriorityMixin
+from .engine_places import PlacesMixin
+from .engine_archive import ArchiveMixin
+from .engine_open import OpenMixin
+from .engine_trash import TrashMixin
 from .uploader import Uploader
 from .watcher import Watcher
 
-log = logging.getLogger("ydsync")
-GIB = 1 << 30
 
 
-class DiskFull(Exception):
-    pass
-
-
-def parse_ts(s):
-    try:
-        return datetime.datetime.fromisoformat(s).timestamp()
-    except Exception:
-        return None
-
-
-def md5_file(path):
-    h = hashlib.md5()
-    with open(path, "rb") as f:
-        while True:
-            b = f.read(1 << 20)
-            if not b:
-                return h.hexdigest()
-            h.update(b)
-
-
-
-def fs_name(name, limit=230):
-    """Имя файла для локальной ФС: в Яндексе имя до 255 символов, а на Btrfs/ext4 до 255 БАЙТ (кириллица 2 байта).
-    Длинное имя режется по границе символа, в конец добавляется ~хеш, расширение сохраняется."""
-    if len(name.encode("utf-8")) <= limit:
-        return name
-    stem, dot, ext = name.rpartition(".")
-    if not dot or len(ext.encode("utf-8")) > 16:
-        stem, ext = name, ""
-    else:
-        ext = "." + ext
-    tag = "~" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
-    room = limit - len(tag.encode()) - len(ext.encode("utf-8"))
-    cut = stem.encode("utf-8")[:room].decode("utf-8", "ignore")
-    return cut + tag + ext
-
-class Engine:
+class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, TrashMixin):
     def __init__(self, cfg, db, api, sel, dry=False):
         self.cfg = cfg
         self.db = db
@@ -196,304 +161,17 @@ class Engine:
         self.index_state = "done"
         log.info("весь диск прочитан: индекс готов для поиска")
 
-    def drop_rules(self, dead):
-        for d in dead:
-            self.sel.forget_subtree(d)
-            for x in [x for x in self.db.pins() if x == d or x.startswith(d + "/")]:
-                self.db.pin_del(x)
-        self.reload_pins()
-        for d in dead:
-            log.info("правило выбора убрано: %s больше нет в облаке", d)
-            self.ev("правило убрано (нет в облаке)", d)
 
-    def drop_rules_now(self, paths):
-        """Сразу после обнаружения удаления в облаке: если для пути (или внутри него) есть правило или закрепление,
-        одним запросом убеждаемся, что пути правда нет (404), и убираем правила, не дожидаясь общей проверки."""
-        if self.dry:
-            return
-        try:
-            rp = {r for r, inc in self.sel.rules} | set(self.pins)
-            dead = []
-            for p in paths:
-                if p == "/" or not any(r == p or r.startswith(p + "/") for r in rp):
-                    continue
-                if len(dead) >= 50:
-                    break                               # массовое удаление: остальное сделает общая проверка
-                if self.api.meta(p) is None:
-                    dead.append(p)
-            if dead:
-                self.drop_rules(dead)
-        except ApiError:
-            pass                                        # не уверены: правила остаются до общей проверки
-        except Exception:
-            log.exception("снятие правил удалённого пути")
 
-    def prune_dead_rules(self, limit=3000):
-        """Правила выбора (selection.txt) и закрепления для путей, которых в облаке больше нет (удалены на сайте, в другом
-        клиенте и т. п.), убираются: иначе родительская папка вечно помечена как частично синхронизируемая.
-        Решает только ответ «нет такого пути» (404); любая другая ошибка или подозрительно массовое исчезновение правил
-        ничего не меняет."""
-        paths = sorted({rp for rp, inc in self.sel.rules if rp != "/"} | {x for x in self.pins if x != "/"},
-                       key=lambda x: (x.count("/"), x))
-        dead = []
-        checked = 0
-        for p in paths:
-            if any(p.startswith(d + "/") for d in dead):
-                dead.append(p)                          # внутри уже пропавшей папки: отдельный запрос не нужен
-                continue
-            if self.interrupt.is_set():
-                return 0
-            if checked >= limit:
-                self.rules_checked = time.time()
-                return 0
-            if p in self.alive:
-                continue
-            checked += 1
-            try:
-                if self.api.meta(p) is None:
-                    dead.append(p)
-            except ApiError as e:
-                log.warning("проверка правил выбора прервана: %s", e)
-                return 0
-        self.rules_dirty = False
-        self.rules_checked = time.time()
-        if not dead:
-            return 0
-        if len(dead) > max(10, len(paths) // 2):
-            log.warning("проверка правил выбора: в облаке не найдено %d из %d путей; похоже на сбой, правила не трогаю",
-                        len(dead), len(paths))
-            return 0                                    # следующая проверка по расписанию (раз в 6 ч)
-        self.drop_rules(dead)
-        return len(dead)
 
-    def compact_selection(self):
-        """Записи selection.txt по отдельным файлам сворачиваются в папку, если в облаке все файлы этой папки
-        (со всеми подпапками) уже выбраны, обход папок завершён и исключений внутри нет."""
-        if not self.cfg.get("selection_compact"):
-            return 0
-        sel, db = self.sel, self.db
-        cand = set()
-        for rp, inc in sel.rules:
-            if inc:
-                d = posixpath.dirname(rp)
-                if d and d != "/":
-                    cand.add(d)
-        folded = 0
-        while cand:
-            d = max(cand, key=lambda x: x.count("/"))
-            cand.discard(d)
-            lo, hi = sub_range(d)
-            if any((not inc) and (rp == d or (rp >= lo and rp < hi)) for rp, inc in sel.rules):
-                continue                                              # внутри есть исключение: не трогаем
-            row = db.q("SELECT scanned FROM dirs WHERE path=?", (d,), fresh=False)
-            if not row or not row[0]["scanned"]:
-                continue
-            if db.q("SELECT 1 FROM nodes n LEFT JOIN dirs x ON x.path=n.path WHERE n.type='dir' AND n.path>=? AND n.path<? "
-                    "AND COALESCE(x.scanned,0)=0 LIMIT 1", (lo, hi), fresh=False):
-                continue
-            files = db.q("SELECT path FROM nodes WHERE type='file' AND path>=? AND path<?", (lo, hi), fresh=False)
-            if not files or not all(sel.selected(f["path"]) for f in files):
-                continue
-            below = [rp for rp, inc in sel.rules if inc and rp != d and rp >= lo and rp < hi]
-            if not below and sel._exact.get(d) is True:
-                continue
-            n = sel.collapse(d)
-            folded += n
-            up = posixpath.dirname(d)
-            if up and up != "/":
-                cand.add(up)
-        if folded:
-            log.info("выбор: свёрнуто записей по файлам: %d", folded)
-        return folded
 
-    def add_priority(self, p):
-        """Скачать файл/папку вне очереди: выбираем её для синхронизации и качаем первой."""
-        p = "/" + "/".join(x for x in str(p).split("/") if x)
-        if p == "/":
-            raise ValueError("корень диска целиком скачивать нельзя")
-        self.sel.add_includes([p])
-        self.db.fail_del_subtree(p)                 # ручной запрос = новые попытки
-        with self.prio_lock:
-            if not any(t["path"] == p for t in self.prio):
-                self.prio.append({"path": p, "state": "в очереди", "files": 0, "bytes": 0, "done": 0, "added": time.time()})
-        self.request_cycle()
 
-    def add_reread(self, p):
-        """«Перечитать» папку: заново прочитать её в облаке и сразу сверить с тем, что лежит на диске. Файлы, уже лежащие
-        на устройстве с тем же содержимым (например, скачанные другой программой), принимаются под синхронизацию, выбранные
-        недостающие скачиваются первыми. Саму папку выбранной это не делает."""
-        p = "/" + "/".join(x for x in str(p).split("/") if x)
-        if p == "/":
-            raise ValueError("корень диска целиком перечитывать нельзя: используйте «Обновить сейчас»")
-        with self.prio_lock:
-            if not any(t["path"] == p and t.get("mode") == "reread" and t["state"] != "готово" for t in self.prio):
-                self.prio.append({"path": p, "mode": "reread", "state": "в очереди", "files": 0, "bytes": 0,
-                                  "done": 0, "added": time.time()})
-        self.request_cycle()
 
-    def _reread_task(self, task):
-        p = task["path"]
-        task["state"] = "читаю облако"
-        self.phase = "перечитывание папки"
-        self.index_mode = True                      # читаем и невыбранные подпапки: сверять с диском надо всё поддерево
-        try:
-            self.scan([(p, True)])
-        finally:
-            self.index_mode = False
-        if self.interrupt.is_set() or self.fatal:
-            task["state"] = "в очереди"
-            return
-        task["state"] = "сверяю с диском"
-        rows = self.db.files_in_subtree(p)
-        task["files"], task["bytes"] = len(rows), sum((r["size"] or 0) for r in rows)
-        adopted, todo = [], []
-        for i, r in enumerate(rows):
-            if self.interrupt.is_set() or self.fatal:
-                task["state"] = "в очереди"
-                return
-            task["done"] = i
-            q = r["path"]
-            if self.wanted(q):
-                if not self.is_synced(r) and not self.fail_wait(q):
-                    todo.append((q, r["md5"], r["size"], r["modified"]))
-                continue
-            if self.db.local_get(q) is not None:
-                continue
-            try:
-                st = os.stat(self.local_path(q))
-            except OSError:
-                continue
-            if st.st_size == (r["size"] or 0) and self.is_synced(r):
-                adopted.append(q)
-        if adopted:
-            self.sel.add_includes(adopted)
-            log.info("перечитывание %s: принято файлов, уже лежавших на диске: %d", p, len(adopted))
-            self.ev("приняты файлы с диска", p, "%d файлов" % len(adopted))
-        if todo:
-            task["state"] = "качается"
-            for i in range(0, len(todo), 200):
-                if self.interrupt.is_set() or self.fatal:
-                    task["state"] = "в очереди"
-                    return
-                self.download_batch(todo[i:i + 200])
-        task["done"] = task["files"]
-        task["state"] = "готово"
-        log.info("перечитывание завершено: %s (файлов %d, принято %d, докачано %d)", p, task["files"], len(adopted), len(todo))
-        self.request_cycle()
 
-    def prio_status(self):
-        with self.prio_lock:
-            return [dict(t) for t in self.prio]
 
-    def run_priority(self):
-        """Приоритетные задачи: обходим их поддерево и качаем до всего остального."""
-        while not self.fatal and not self.interrupt.is_set():
-            with self.prio_lock:
-                task = next((t for t in self.prio if t["state"] != "готово"), None)
-            if task is None:
-                break
-            p = task["path"]
-            if task.get("mode") == "reread":
-                self._reread_task(task)
-                if task["state"] != "готово":
-                    break
-                continue
-            task["state"] = "читаю облако"
-            self.phase = "приоритетная загрузка"
-            self.scan([(p, p not in self.scanned)])
-            if self.interrupt.is_set() or self.fatal:
-                task["state"] = "в очереди"
-                break
-            todo = [(r["path"], r["md5"], r["size"], r["modified"]) for r in self.db.files_in_subtree(p)
-                    if not self.is_synced(r) and not self.fail_wait(r["path"])]
-            total = self.db.files_in_subtree(p)
-            task["files"] = len(total)
-            task["bytes"] = sum((r["size"] or 0) for r in total)
-            task["state"] = "качается"
-            err0 = self.errors
-            for i in range(0, len(todo), 200):
-                if self.interrupt.is_set() or self.fatal:
-                    break
-                self.download_batch(todo[i:i + 200])
-                task["done"] = sum(1 for r in total if self.is_synced(r))
-            left = [r for r in self.db.files_in_subtree(p)
-                    if not self.is_synced(r) and self.db.fail_get(r["path"]) is None]   # ❌-файлы не держат задачу
-            if self.interrupt.is_set() or self.fatal or self.errors > err0 or left:
-                task["state"] = "в очереди"
-                if not self.interrupt.is_set():
-                    task["state"] = "ошибка, повторю"
-                    break
-                break
-            task["done"] = task["files"]
-            task["state"] = "готово"
-            log.info("приоритетная загрузка завершена: %s (%d файлов)", p, task["files"])
-        with self.prio_lock:                       # завершённые держим минуту для отчёта в интерфейсе
-            now = time.time()
-            self.prio = [t for t in self.prio if t["state"] != "готово" or (t.get("mode") != "reread" and now - t.get("fin", now) < 60)]
-            for t in self.prio:
-                if t["state"] == "готово":
-                    t.setdefault("fin", now)
 
-    def refresh_dir(self, path, min_gap=30):
-        """Папку открыли в интерфейсе: перечитываем её из облака (не чаще раза в min_gap с), новое и изменённое
-        в нужных папках сразу встаёт в очередь скачивания. Идущий цикл не прерываем."""
-        if self.dry or self.fatal or not (path in self.scanned or self.wanted(path)):
-            return False
-        with self._rf_lock:
-            if path in self._rf_busy or time.time() - self._rf_last.get(path, 0.0) < min_gap:
-                return False
-            self._rf_busy.add(path)
-        threading.Thread(target=self._refresh_job, args=(path,), daemon=True, name="refresh").start()
-        return True
 
-    def _refresh_job(self, path):
-        try:
-            todo, n, dirs = [path], 0, []
-            while todo and n < 300 and not self.fatal:
-                d = todo.pop(0)
-                n += 1
-                dirs.append(d)
-                for sub in self.scan_dir(d, False, force=True):
-                    if sub not in todo and (self.index_mode or self.descend(sub)):
-                        todo.append(sub)
-            self.db.flush()
-            need = []
-            for d in dirs:
-                for r in self.db.children(d):
-                    if r["type"] == "file" and self.wanted(r["path"]) and not self._cheap_synced(
-                            (r["path"], None, None, r["md5"], r["size"], r["modified"])):
-                        pp = r["path"]
-                        if pp in self.active or self.fail_wait(pp) or self.db.dlq_has(pp):
-                            continue                # уже качается, в очереди или ждёт повтора: не ставим второй раз
-                        need.append((pp, r["md5"], r["size"], r["modified"]))
-            self._refresh_upload(dirs)
-            if need:
-                self.db.dlq_add(need)
-                log.info("папка %s: найдено к скачиванию файлов: %d", path, len(need))
-                self.ensure_workers()
-                if not self.dl_feed and self.phase == "ожидание":
-                    self.request_cycle()        # цикл не идёт: пусть скачает (в идущем цикле очередь подхватит их сама)
-        except Exception as e:
-            log.warning("обновление папки %s: %s", path, e)
-        finally:
-            with self._rf_lock:
-                self._rf_busy.discard(path)
-                self._rf_last[path] = time.time()
 
-    def _refresh_upload(self, dirs):
-        """Папку открыли: заодно проверяем её на устройстве (новое/изменённое/удалённое) и отправляем в выгрузку."""
-        if not self.cfg.get("upload_enabled") or self.paused or self.halted or self.fatal or self.interrupt.is_set():
-            return
-        if not self.up.run_lock.acquire(False):
-            return                                      # выгрузка уже идёт: эту папку проверит она сама
-        try:
-            self.up.run(dirs[:50])
-        except ApiError as e:
-            log.error("выгрузка: %s", e)
-        except Exception:
-            log.exception("проверка папки на устройстве")
-        finally:
-            self.up.run_lock.release()
 
     def halt(self, on=True):
         """Аварийная остановка: прервать текущий цикл и до команды «Продолжить» ничего не менять (флаг хранится в базе,
@@ -641,138 +319,19 @@ class Engine:
                 self.fsn_by_parent.setdefault(parent, {})[posixpath.basename(pth)] = local
             log.info("имена на устройстве: %d в %s различаются по регистру или недопустимы (получили суффикс)", len(new), parent)
 
-    # ---------- привязки: облачная папка хранится не в зеркале, а в другой папке на устройстве ----------
-    def _set_places(self, places):
-        out = {}
-        for k, v in (places or {}).items():
-            k = "/" + "/".join(x for x in str(k).split("/") if x)
-            if k != "/" and v:
-                out[k] = os.path.abspath(str(v))
-        self.places = out
-        self._places_sorted = sorted(out.items(), key=lambda kv: -len(kv[0]))     # длинные пути вперёд
 
-    def set_places(self, places):
-        self._set_places(places)
-        self.db.meta_set("places", json.dumps(self.places, ensure_ascii=False))
 
-    def place_of(self, p):
-        """(облачный путь привязки, папка на устройстве) для облачного пути p; без привязки ("/", зеркало)."""
-        for k, v in self._places_sorted:
-            if p == k or p.startswith(k + "/"):
-                return k, v
-        return "/", self.root
 
-    def base_for(self, p):
-        return self.place_of(p)[1]
 
-    def note_offline(self, p):
-        k, base = self.place_of(p)
-        if time.time() - self._off_logged.get(k, 0) > 600:
-            self._off_logged[k] = time.time()
-            log.warning("папка привязки недоступна, пропускаю: %s (%s)", k, base)
 
-    def offline(self, p):
-        """Папка привязки недоступна (диск отключён, том не смонтирован): ничего в ней не создаём и не удаляем.
-        Саму папку привязки программа не создаёт никогда, иначе при отсутствии тома файлы ушли бы на системный диск."""
-        k, base = self.place_of(p)
-        return k != "/" and not os.path.isdir(base)
 
-    def tmp_for(self, p):
-        """Папка временных файлов на том же томе, что и целевой файл (иначе переименование превращается в копирование)."""
-        k, base = self.place_of(p)
-        return self.tmpdir if k == "/" else os.path.join(base, ".ydsync-tmp")
 
-    def cloud_of_local(self, lp):
-        """Облачный путь по локальному (без учёта сокращённых имён): привязка или зеркало."""
-        k, base = self.place_by_local(lp)
-        rel = os.path.relpath(lp, base)
-        if rel == ".":
-            return k
-        return (k if k != "/" else "") + "/" + rel.replace(os.sep, "/")
 
-    def place_children(self, rp):
-        """Облачные папки, которые лежат на устройстве вне каталога rp, но в облаке находятся прямо под ним
-        (первая часть пути привязки ниже rp)."""
-        out = set()
-        pre = "/" if rp == "/" else rp + "/"
-        for k in self.places:
-            if k.startswith(pre):
-                out.add(pre + k[len(pre):].split("/")[0])
-        return sorted(out)
 
-    def local_roots(self):
-        return [self.root] + [v for _k, v in self._places_sorted]
 
-    def place_by_local(self, lp):
-        """Для локального пути: (облачный путь привязки, папка привязки) самой глубокой привязки, внутри которой он лежит."""
-        best = ("/", self.root)
-        for k, v in self.places.items():
-            if (lp == v or lp.startswith(v + os.sep)) and (best[0] == "/" or len(v) > len(best[1])):
-                best = (k, v)
-        return best
 
-    def local_path(self, p):
-        names = [x for x in p.split("/") if x]
-        if any(x in (".", "..") for x in names):
-            raise ValueError("небезопасный путь: %r" % p)
-        k, base = self.place_of(p)
-        skip = len([x for x in k.split("/") if x])
-        if self.fsn:
-            parts, cur = [], ""
-            for i, x in enumerate(names):
-                cur += "/" + x
-                if i >= skip:
-                    parts.append(self.local_comp(cur))
-        else:
-            parts = [self.plain_comp(x) for x in names[skip:]]
-        lp = os.path.join(base, *parts)
-        if not lp.startswith(base + os.sep) and not (k != "/" and lp == base):
-            raise ValueError("путь вне зеркала: %r" % p)
-        return lp
 
-    def prune(self, d):
-        roots = self.local_roots()
-        while any(d.startswith(r + os.sep) for r in roots):      # саму папку зеркала или привязки не убираем
-            try:
-                os.rmdir(d)
-            except OSError:
-                return
-            d = os.path.dirname(d)
 
-    def dispose_local(self, p, policy, reason):
-        """Убрать локальную копию файла по политике delete / archive / keep."""
-        if self.dry:
-            log.info("[dry-run] %s: %s (%s)", policy, p, reason)
-            return
-        if self.halted or self.offline(p):
-            return
-        lp = self.local_path(p)
-        if policy == "keep" and os.path.isfile(lp):
-            st = os.stat(lp)                       # оставленный файл не должен вернуться в облако выгрузкой
-            self.db.noup_put(p, st.st_size, st.st_mtime)
-        if os.path.lexists(lp) and policy != "keep":
-            if policy == "archive":
-                day = datetime.date.today().isoformat()
-                dest = os.path.join(self.archive_root, day, *[_names.sanitize_win(x) if self.fs_win else x
-                                                              for x in p.split("/") if x])
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                if os.path.lexists(dest):
-                    dest += ".%d" % int(time.time())
-                row = self.db.local_get(p)
-                shutil.move(lp, dest)
-                from . import archive as _ar
-                _ar.mark_dirty(self, os.path.dirname(dest))
-                try:                                    # запоминаем, чтобы восстановленный в облаке файл вернуть отсюда, а не качать
-                    if row is not None and row["md5"] and os.path.isfile(dest):
-                        self.db.arch_put(dest, p, row["md5"], row["size"], os.stat(dest).st_mtime)
-                except Exception as e:
-                    log.warning("архив: не записал сведения о %s: %s", dest, e)
-            else:
-                os.remove(lp)
-            log.info("%s: %s (%s)", policy, p, reason)
-            self.ev("убран с устройства (%s)" % policy, p, reason)
-        self.db.local_del(p)
-        self.prune(os.path.dirname(lp))
 
     # ---------- обход облака ----------
     def remote_removed(self, p):
@@ -1192,167 +751,13 @@ class Engine:
             with self.stat_lock:
                 self.active.pop(p, None)
 
-    def restore_from_archive(self, p, md5, size, modified, lp):
-        """Файл, удалённый в облаке и убранный в архив, потом восстановили из корзины: возвращаем архивную копию
-        (совпали md5 и размер) на место, облако не качаем. True, если вернули."""
-        try:
-            cands = list(self.db.arch_find(md5, size))
-        except Exception:
-            return False
-        name = posixpath.basename(p)
-        if not cands:                                        # архив мог появиться до учёта: ищем по имени и размеру, сверка по md5 ниже
-            cands = [{"apath": a, "path": p, "mtime": None} for a in self._legacy_archive(name, size)]
-        if not cands:
-            return False
-        cands.sort(key=lambda r: posixpath.basename(r["path"]) != name)      # с тем же именем первыми (сортировка устойчивая)
-        for r in cands:
-            ap = r["apath"]
-            try:
-                st = os.stat(ap)
-            except OSError:
-                self.db.arch_del(ap)                       # из архива файл убрали вручную
-                continue
-            if st.st_size != size:
-                self.db.arch_del(ap)
-                continue
-            if r["mtime"] is None or abs(st.st_mtime - r["mtime"]) >= 2:
-                if md5_file(ap) != md5:                    # правили в архиве: доверять нельзя
-                    self.db.arch_del(ap)
-                    continue
-            try:
-                os.makedirs(os.path.dirname(lp), exist_ok=True)
-                shutil.move(ap, lp)
-            except OSError as e:
-                log.warning("архив: не вернул %s → %s: %s", ap, lp, e)
-                continue
-            ts = parse_ts(modified)
-            if ts:
-                os.utime(lp, (ts, ts))
-            self.db.local_put(p, md5, size, os.stat(lp).st_mtime)
-            self.db.arch_del(ap)
-            self.db.fail_del(p)
-            self.prune_archive(os.path.dirname(ap))
-            self.ev("восстановлен из архива", p, ap)
-            log.info("восстановлен из архива, без скачивания: %s", p)
-            with self.stat_lock:
-                self.files_done += 1
-                self.bytes_done += size
-            return True
-        return False
 
-    def _legacy_archive(self, name, size):
-        """Файлы архива, о которых нет записи в базе (убраны прежними версиями): индекс (имя, размер) строится один раз."""
-        idx = getattr(self, "_arch_idx", None)
-        if idx is None:
-            idx = {}
-            try:
-                for r, _, fs in os.walk(self.archive_root):
-                    for f in fs:
-                        fp = os.path.join(r, f)
-                        try:
-                            idx.setdefault((f, os.path.getsize(fp)), []).append(fp)
-                        except OSError:
-                            pass
-            except Exception:
-                pass
-            self._arch_idx = idx
-        return [a for a in idx.get((name, size), []) if os.path.isfile(a)]
 
-    def archive_alert(self):
-        """(сколько файлов ушло в архив за сутки, порог), если порог превышен и предупреждение не снято; иначе None."""
-        lim = int(self.cfg.get("archive_warn_files") or 0)
-        if lim <= 0:
-            return None
-        since = max(time.time() - 86400, float(self.db.meta_get("archive_ack", "0") or 0))
-        n = (self.db.events_count("убран с устройства (archive)", since)
-             - self.db.events_count("восстановлен из архива", since))        # вернувшиеся из архива не считаем
-        n = max(0, n)
-        return (n, lim) if n > lim else None
 
-    def archive_ack(self):
-        self.db.meta_set("archive_ack", time.time())
 
-    def archive_expired(self):
-        """Папки архива (ГГГГ-ММ-ДД), старше срока хранения: [(имя, путь)]. Срок 0 или архива нет: пусто."""
-        days = int(self.cfg.get("archive_keep_days") or 0)
-        if days <= 0:
-            return []
-        limit = (datetime.date.today() - datetime.timedelta(days=days)).isoformat()
-        try:
-            names = os.listdir(self.archive_root)
-        except OSError:
-            return []
-        out = []
-        for name in sorted(names):
-            if len(name) != 10 or name >= limit:
-                continue
-            try:
-                datetime.date.fromisoformat(name)
-            except ValueError:
-                continue
-            d = os.path.join(self.archive_root, name)
-            if os.path.isdir(d):
-                out.append((name, d))
-        return out
 
-    def prune_empty_archive(self):
-        """Удаляет пустые папки внутри архива (остаются после ручной чистки файлов; сам archive_root не трогается).
-        Пока идёт сохранение корзины в архив, не работает: оно создаёт папки перед записью файла. Возвращает число папок."""
-        from . import trashsync
-        root = self.archive_root
-        if self.dry or not os.path.isdir(root) or trashsync._lock.locked():
-            return 0
-        n = 0
-        for r, _, _ in os.walk(root, topdown=False):
-            if r == root:
-                continue
-            try:
-                os.rmdir(r)
-                n += 1
-            except OSError:
-                pass
-        if n:
-            from . import archive as _ar
-            _ar.mark_dirty(self, root)
-            self._arch_idx = None
-            log.info("архив: удалено пустых папок: %d", n)
-        return n
 
-    def clean_archive(self, force=False):
-        """Раз в сутки удаляет папки архива (archive_root/ГГГГ-ММ-ДД) старше archive_keep_days и пустые папки внутри архива;
-        force: сразу, без суточного ожидания. Возвращает число удалённых по сроку папок."""
-        if self.dry:
-            return 0
-        now = time.time()
-        if force or now - float(self.db.meta_get("archive_pruned", "0") or 0) >= 20 * 3600:
-            self.db.meta_set("archive_pruned", now)
-            self.pruned_empty = self.prune_empty_archive()
-        days = int(self.cfg.get("archive_keep_days") or 0)
-        if days <= 0:
-            return 0
-        if not force and now - float(self.db.meta_get("archive_cleaned", "0") or 0) < 20 * 3600:
-            return 0
-        self.db.meta_set("archive_cleaned", now)
-        n = 0
-        for name, d in self.archive_expired():
-            shutil.rmtree(d, ignore_errors=True)
-            self.db.arch_del_prefix(d)
-            n += 1
-            log.info("архив: удалена папка %s (старше %d дн.)", name, days)
-            from . import archive as _ar
-            _ar.mark_dirty(self, self.archive_root)
-        self._arch_idx = None
-        return n
 
-    def prune_archive(self, d):
-        while d.startswith(self.archive_root + os.sep):
-            try:
-                os.rmdir(d)
-            except OSError:
-                return
-            from . import archive as _ar
-            _ar.mark_dirty(self, os.path.dirname(d))
-            d = os.path.dirname(d)
 
     def local_changed(self, p, lp):
         """Файл на устройстве правили после последней синхронизации: качать поверх нельзя (решит выгрузка)."""
@@ -1485,149 +890,12 @@ class Engine:
         finally:
             stop.set()
 
-    # ---------- открыть файл по двойному клику ----------
-    def cache_path(self, p):
-        parts = [self.plain_comp(x) for x in p.split("/") if x]
-        if any(x in (".", "..") for x in parts):
-            raise ValueError("небезопасный путь: %r" % p)
-        base = os.path.join(os.path.abspath(self.cfg["state_dir"]), "open-cache")
-        return os.path.join(base, *parts)
 
-    def node(self, p):
-        rows = self.db.q("SELECT path,type,md5,size,modified FROM nodes WHERE path=?", (p,), fresh=False)
-        if rows:
-            return rows[0]
-        parent = posixpath.dirname(p) or "/"
-        for it in self.api.list_dir(parent) or []:
-            if posixpath.join(parent, it["name"]) == p:
-                return {"path": p, "type": it["type"], "md5": it.get("md5"), "size": it.get("size"),
-                        "modified": it.get("modified")}
-        return None
 
-    def locate(self, p):
-        """Путь к локальной копии файла (в зеркале или в кэше открытых файлов) или None."""
-        r = self.node(p)
-        if not r or r["type"] != "file":
-            return None
-        lp = self.local_path(p)
-        if os.path.isfile(lp) and os.path.getsize(lp) == (r["size"] or 0):
-            return lp
-        cp = self.cache_path(p)
-        if os.path.isfile(cp) and os.path.getsize(cp) == (r["size"] or 0):
-            return cp
-        return None
 
-    def fetch_for_open(self, p, job):
-        """Открытие файла: скачиваем его в то место зеркала, где он лежит при синхронизации, и ставим на синхронизацию
-        (как «Сохранить на компьютере»). Если файл уже в зеркале, просто берём его. job: size, done и событие cancel."""
-        r = self.node(p)
-        if not r or r["type"] != "file":
-            raise ValueError("это не файл или его нет в облаке")
-        size = r["size"] or 0
-        job["size"] = size
-        lp = self.local_path(p)
-        row = (p, None, None, r["md5"], size, r["modified"])
-        if os.path.isfile(lp) and os.path.getsize(lp) == size and (self._cheap_synced(row) or self.is_synced(
-                {"path": p, "md5": r["md5"], "size": size, "modified": r["modified"]})):
-            job["done"] = size
-            self.sel.add_includes([p])
-            return lp
-        if self.offline(p):
-            raise ValueError("папка привязки недоступна: %s" % self.base_for(p))
-        base = self.base_for(p)
-        if base == self.root:
-            os.makedirs(self.root, exist_ok=True)
-        if shutil.disk_usage(base).free - size < self.cfg["min_free_gb"] * GIB:
-            raise DiskFull("мало места для скачивания")
-        tmpd = self.tmp_for(p)
-        os.makedirs(tmpd, exist_ok=True)
-        tmp = os.path.join(tmpd, hashlib.sha1(p.encode()).hexdigest() + ".open.part")
-        href = self.api.download_href(p)
-        if href is None:
-            raise ValueError("файл исчез из облака")
 
-        def prog(n):
-            job["done"] = n
-        try:
-            got = self.api.fetch(href, tmp, size, progress=prog, cancel=job["cancel"])
-        except Cancelled:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            raise
-        if os.path.getsize(tmp) != size or (r["md5"] and got != r["md5"]):
-            os.remove(tmp)
-            raise RuntimeError("файл скачался с ошибкой (не сошлась проверка), попробуй ещё раз")
-        ts = parse_ts(r["modified"])
-        if ts:
-            os.utime(tmp, (ts, ts))
-        os.makedirs(os.path.dirname(lp), exist_ok=True)
-        # запись о синхронизации раньше, чем файл появится в зеркале: выгрузка не примет его за новый
-        self.db.local_put(p, r["md5"] or got, size, os.stat(tmp).st_mtime)
-        try:
-            os.replace(tmp, lp)
-        except OSError:
-            self.db.local_del(p)
-            raise
-        self.sel.add_includes([p])
-        self.ev("скачан для открытия", p, "%d байт" % size)
-        log.info("открытие: %s скачан в зеркало и поставлен на синхронизацию", p)
-        return lp
 
-    def clean_open_cache(self, days=7):
-        base = os.path.join(os.path.abspath(self.cfg["state_dir"]), "open-cache")
-        limit = time.time() - days * 86400
-        for d, _, fs in os.walk(base, topdown=False):
-            for f in fs:
-                fp = os.path.join(d, f)
-                try:
-                    if os.path.getmtime(fp) < limit and os.stat(fp).st_atime < limit:
-                        os.remove(fp)
-                except OSError:
-                    pass
-            try:
-                if d != base:
-                    os.rmdir(d)
-            except OSError:
-                pass
 
-    # ---------- очистка ----------
-    def cleanup_now(self, p):
-        """Снят выбор с p: убираем локальные копии сразу, не дожидаясь конца текущего (долгого) цикла."""
-        victims = [r["path"] for r in self.db.local_in_subtree(p)
-                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending and not self.offline(r["path"])]
-        self.db.dlq_del_subtree(p)
-        self.db.fail_del_subtree(p)
-        if not victims:
-            return 0
-        if len(victims) > self.cfg["max_delete"]:
-            log.warning("снят выбор с %s: %d файлов больше max_delete, жду подтверждения при очистке", p, len(victims))
-            return 0
-        for v in victims:
-            if self.halted:
-                break
-            self.dispose_local(v, self.cfg["on_unselect"], "снят выбор")
-        log.info("снят выбор с %s: убрано с устройства файлов: %d (%s)", p, len(victims), self.cfg["on_unselect"])
-        return len(victims)
-
-    def cleanup(self, force=False):
-        victims = [r["path"] for r in self.db.iter_local()
-                   if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending and not self.offline(r["path"])]
-        force = force or self.force_once
-        self.blocked_delete = 0
-        if len(victims) > self.cfg["max_delete"] and not force:
-            log.error("к удалению %d файлов, это больше max_delete=%d; подтверди в веб-интерфейсе "
-                      "или запусти sync --force", len(victims), self.cfg["max_delete"])
-            self.blocked_delete = len(victims)
-            self.errors += 1
-            return 0
-        self.force_once = False
-        for p in victims:
-            if self.halted:
-                break
-            self.dispose_local(p, self.cfg["on_unselect"], "снят выбор")
-        return len(victims)
 
     # ---------- циклы ----------
     def cycle(self, full=False, force=False):
@@ -1799,80 +1067,10 @@ class Engine:
             log.info("быстрый путь: новых файлов в папках: %d", len(out))
         return sorted(out)
 
-    def trash_collect(self):
-        """Читает корзину Диска (долго, можно в отдельном потоке) и возвращает пути, удалённые в облаке и известные нам."""
-        self.last_trash = time.time()
-        mark = self.db.meta_get("trash_mark")
-        if not mark:                                        # первый проход: только недавние удаления, старые подхватит обход
-            mark = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-        items = self.api.list_trash(since=mark)            # со второго прохода берём только новые удаления
-        newest = max([it.get("deleted") or "" for it in items] + [mark or ""])
-        out = []
-        for it in items:
-            key = it.get("path")
-            if not key or key in self.trash_seen:
-                continue
-            self.trash_seen.add(key)
-            op = it.get("origin_path") or ""
-            if not op.startswith("disk:"):
-                continue
-            p = "/" + "/".join(x for x in op[5:].split("/") if x)
-            if p == "/":
-                continue
-            lo, hi = sub_range(p)
-            if not self.db.q("SELECT 1 FROM nodes WHERE path=? OR (path>=? AND path<?) LIMIT 1", (p, lo, hi), fresh=False):
-                continue                                    # нам этого пути не нужно
-            if self.api.meta(p) is not None:
-                continue                                    # удалили и создали заново
-            out.append(p)
-        if newest:
-            self.db.meta_set("trash_mark", newest)
-        return out
 
-    def trash_apply(self, paths):
-        """Убирает по политике on_remote_delete то, что нашли в корзине (быстро, выполняется между циклами)."""
-        removed = 0
-        for p in paths:
-            log.info("корзина: %s удалён в облаке", p)
-            removed += 1
-        if paths:
-            self.remote_removed_many(list(paths))
-        self.trash_removed += removed
-        if removed:
-            log.info("корзина: обработано удалений в облаке: %d", removed)
-        return removed
 
-    def trash_poll(self):
-        """Синхронный вариант: прочитать корзину и сразу применить (для тестов и командной строки)."""
-        return self.trash_apply(self.trash_collect())
 
-    def _trash_thread(self):
-        try:
-            found = self.trash_collect()
-            with self.stat_lock:
-                self.trash_ready.extend(found)
-        except ApiError as e:
-            log.error("корзина: %s", e)
-        except Exception:
-            log.exception("чтение корзины")
-        finally:
-            self.trash_busy = False
 
-    def maybe_trash(self):
-        """Корзина читается в отдельном потоке: долгое чтение не задерживает циклы и задания «Скачать»."""
-        mins = self.cfg.get("trash_poll_minutes", 60)
-        if self.trash_ready and not self.paused and not self.halted:
-            with self.stat_lock:
-                ready, self.trash_ready = self.trash_ready, []
-            try:
-                self.trash_apply(ready)
-            except Exception:
-                log.exception("применение корзины")
-        if not mins or self.dry or self.paused or self.halted or self.trash_busy or self.need_login or time.time() - self.last_trash < mins * 60:
-            return
-        self.trash_busy = True
-        self.last_trash = time.time()
-        threading.Thread(target=self._trash_thread, daemon=True, name="trash").start()
 
     def restart_watch(self):
         """Привязки изменились: слежение нужно перестроить (новые папки на другом томе)."""
