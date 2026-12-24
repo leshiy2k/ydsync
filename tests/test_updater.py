@@ -151,3 +151,30 @@ class TestPortainerApi(unittest.TestCase):
             u._install("docker")
         self.assertIn("нет стека", u.msg)
         self.assertEqual(u.busy, "")
+
+
+class TestPortainerCa(unittest.TestCase):
+    def _ctx(self, **cfg):
+        u = U.Updater(dict({"update_portainer_url": "https://nas:9443/", "update_portainer_token": "t"}, **cfg), FakeDb(), restart=lambda: None)
+        seen = []
+
+        def fake(req, timeout=0, context=None):
+            seen.append(context)
+            raise RuntimeError("stop")
+        with mock.patch.object(U.urllib.request, "urlopen", fake):
+            try:
+                u._portainer_update()
+            except RuntimeError:
+                pass
+        return seen[0]
+
+    def test_ca_file_turns_verification_on(self):
+        import ssl
+        with mock.patch("ssl.create_default_context") as m:
+            m.return_value = ssl.create_default_context()
+            self._ctx(update_portainer_ca="/x/ca.crt", update_portainer_insecure=True)
+            m.assert_called_with(cafile="/x/ca.crt")
+
+    def test_insecure_without_ca_does_not_verify(self):
+        import ssl
+        self.assertEqual(self._ctx(update_portainer_insecure=True).verify_mode, ssl.CERT_NONE)

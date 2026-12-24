@@ -843,3 +843,64 @@ class TestFsWindows(TestWeb):
         r = self.app.fs_list("/")
         self.assertIsNone(r["parent"])
         self.assertFalse(r["windows"])
+
+
+class TestWebTls(Base):
+    """HTTPS веб-интерфейса: web_tls_cert/web_tls_key."""
+
+    def _cert(self):
+        import shutil, subprocess
+        if not shutil.which("openssl"):
+            self.skipTest("нет openssl")
+        crt, key = os.path.join(self.tmp, "t.crt"), os.path.join(self.tmp, "t.key")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+                       check=True, capture_output=True)
+        return crt, key
+
+    def _start(self, **kw):
+        self.cfg.update(dict(dict(web_host="127.0.0.1", web_port=0, poll_seconds=1), **kw))
+        srv, app = web.start(self.cfg, self.eng, self.db, self.sel, self.eng.api)
+        self.addCleanup(srv.shutdown)
+        return srv
+
+    def test_https_serves_and_verifies_against_ca(self):
+        import ssl
+        crt, key = self._cert()
+        srv = self._start(web_tls_cert=crt, web_tls_key=key)
+        ctx = ssl.create_default_context(cafile=crt)
+        with urllib.request.urlopen("https://127.0.0.1:%d/api/status" % srv.server_address[1], context=ctx) as r:
+            self.assertEqual(r.status, 200)
+        with self.assertRaises(Exception):                       # по http на этом порту не отвечает
+            urllib.request.urlopen("http://127.0.0.1:%d/api/status" % srv.server_address[1], timeout=3)
+
+    def test_broken_tls_files_fall_back_to_loopback_http(self):
+        srv = self._start(web_host="0.0.0.0", web_tls_cert="/нет/такого.crt", web_tls_key="/нет/такого.key")
+        self.assertEqual(srv.server_address[0], "127.0.0.1")     # в сеть открытым текстом не выходим
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/status" % srv.server_address[1], timeout=5) as r:
+            self.assertEqual(r.status, 200)
+
+    def test_one_of_cert_key_is_error(self):
+        srv = self._start(web_host="0.0.0.0", web_tls_cert="x.crt", web_tls_key="")
+        self.assertEqual(srv.server_address[0], "127.0.0.1")
+
+
+class TestLocalOnlyFolder(TestWeb):
+    def test_open_local_only_folder_lists_local_files(self):
+        """Папка создана в зеркале и ещё не выгружена: в облаке её нет, но окно папки открывается и показывает файлы."""
+        import os
+        d = os.path.join(self.eng.root, "новая")
+        os.makedirs(os.path.join(d, "вложенная"))
+        with open(os.path.join(d, "a.txt"), "wb") as f:
+            f.write(b"x")
+        j = self.get("/api/tree?path=" + urllib.parse.quote("/новая"))
+        names = {e["name"]: e for e in j["items"]}
+        self.assertEqual(set(names), {"a.txt", "вложенная"})
+        self.assertTrue(names["a.txt"]["local_only"])
+        j2 = self.get("/api/tree?path=" + urllib.parse.quote("/новая/вложенная"))      # вложенная тоже открывается
+        self.assertEqual(j2["items"], [])
+
+    def test_missing_everywhere_is_still_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.get("/api/tree?path=" + urllib.parse.quote("/нигде"))
+        self.assertEqual(cm.exception.code, 404)

@@ -31,6 +31,7 @@ import shutil
 import posixpath
 import re
 import sys
+import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -127,6 +128,8 @@ class App:
             return c[1], "cloud"
         items = self.api.list_dir(path)
         if items is None:
+            if self._local_dir_exists(path):
+                return [], "local"                  # папка создана на устройстве и ещё не выгружена: в облаке её нет
             raise KeyError(path)
         self.cache[path] = (now, items)
         self.db.links_set(path, {posixpath.join(path, it["name"]): it["public_url"]
@@ -135,6 +138,13 @@ class App:
             for k in sorted(self.cache, key=lambda k: self.cache[k][0])[:100]:
                 self.cache.pop(k, None)
         return items, "cloud"
+
+    def _local_dir_exists(self, path):
+        try:
+            lp = self.eng.root if path == "/" else self.eng.local_path(path)
+            return bool(lp) and os.path.isdir(lp) and not self.eng.offline(path)
+        except Exception:
+            return False
 
     def _up_count(self, p):
         import bisect
@@ -1518,6 +1528,39 @@ def make_handler(app, user, password):
     return H
 
 
+class _TlsServer(ThreadingHTTPServer):
+    """HTTPS: рукопожатие делается в потоке запроса (медленный или битый клиент не задерживает приём остальных)."""
+    ctx = None
+
+    def finish_request(self, request, client_address):
+        try:
+            request.settimeout(15)
+            tls = self.ctx.wrap_socket(request, server_side=True)
+            tls.settimeout(None)
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            super().finish_request(tls, client_address)
+        finally:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
+
+def _tls_context(cfg):
+    """Контекст HTTPS из web_tls_cert/web_tls_key; None, если не задан. Ошибка файлов — исключение."""
+    cert, key = str(cfg.get("web_tls_cert") or ""), str(cfg.get("web_tls_key") or "")
+    if not cert and not key:
+        return None
+    if not (cert and key):
+        raise ValueError("для HTTPS нужны оба параметра: web_tls_cert и web_tls_key")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
 def start(cfg, eng, db, sel, api):
     sys.setswitchinterval(0.001)       # меньше ожидание GIL у потоков, которых много и которые часто засыпают на вводе-выводе
     app = App(cfg, eng, db, sel, api)
@@ -1525,8 +1568,19 @@ def start(cfg, eng, db, sel, api):
     pw = cfg["web_password"]
     if host not in ("127.0.0.1", "localhost", "::1") and not pw:
         log.warning("веб-интерфейс открыт в сеть (%s) без пароля: задай web_password в config.toml", host)
-    srv = ThreadingHTTPServer((host, port), make_handler(app, cfg["web_user"], pw))
+    scheme, cls, ctx = "http", ThreadingHTTPServer, None
+    try:
+        ctx = _tls_context(cfg)
+    except (OSError, ssl.SSLError, ValueError) as e:
+        # без HTTPS пароль пошёл бы открытым текстом: в сеть не открываемся, остаётся только эта машина
+        log.error("HTTPS не включён (%s): веб-интерфейс только на 127.0.0.1 по http", e)
+        host = "127.0.0.1"
+    if ctx:
+        scheme, cls = "https", _TlsServer
+    srv = cls((host, port), make_handler(app, cfg["web_user"], pw))
+    if ctx:
+        srv.ctx = ctx
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True, name="web").start()
-    log.info("веб-интерфейс: http://%s:%d/", host, port)
+    log.info("веб-интерфейс: %s://%s:%d/", scheme, host, port)
     return srv, app

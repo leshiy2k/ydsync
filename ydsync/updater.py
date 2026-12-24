@@ -145,7 +145,10 @@ class Updater:
         base = str(self.cfg["update_portainer_url"]).rstrip("/")
         hdr = {"X-API-Key": str(self.cfg["update_portainer_token"]), "User-Agent": "ydsync/" + __version__}
         ctx = None
-        if self.cfg.get("update_portainer_insecure", True) and base.startswith("https"):
+        ca = str(self.cfg.get("update_portainer_ca") or "")
+        if ca and base.startswith("https"):
+            ctx = ssl.create_default_context(cafile=ca)             # проверка по своему CA, в том числе имени в сертификате
+        elif self.cfg.get("update_portainer_insecure", True) and base.startswith("https"):
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
