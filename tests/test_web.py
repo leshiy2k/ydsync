@@ -993,3 +993,13 @@ class TestPendingAct(TestWeb):
         base, paths = self._mk()
         with self.assertRaises(urllib.error.HTTPError):
             self.post("/api/pending_act", {"paths": paths, "action": "boom"})
+
+    def test_traversal_paths_ignored(self):
+        base, paths = self._mk()
+        outside = os.path.join(os.path.dirname(self.eng.root), "outside.txt")
+        with open(outside, "w") as f:
+            f.write("x")
+        for act in ("delete", "skip"):
+            r = self.post("/api/pending_act", {"paths": ["/../outside.txt", "/новая/../../outside.txt"], "action": act})
+            self.assertEqual(r["done"], 0)
+        self.assertTrue(os.path.exists(outside))
