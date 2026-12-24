@@ -494,20 +494,20 @@ async function showPendingUp() {
   for (const d of Object.keys(byDir).sort()) {
     const files = byDir[d];
     const dc = h("input", {type: "checkbox"});
-    const box = h("div", {style: "display:none;padding-left:34px"});
+    const sub = h("div", {style: "display:none;padding-left:34px"});
     const arrow = h("span", {text: "▸ ", style: "cursor:pointer"});
     const fc = [];
     for (const p of files) {
       const c = h("input", {type: "checkbox"}); checks.set(p, c); fc.push(c);
       c.addEventListener("change", () => { dc.checked = fc.every(x => x.checked); upd(); });
-      box.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c, h("span", {text: p.slice(p.lastIndexOf("/") + 1)})));
+      sub.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c, h("span", {text: p.slice(p.lastIndexOf("/") + 1)})));
     }
     dc.addEventListener("change", () => { for (const c of fc) c.checked = dc.checked; upd(); });
     dirChecks.push([dc, fc]);
     const head = h("div", {style: "display:flex;gap:6px;align-items:center;padding:3px 0"}, dc, arrow, h("span", {text: d + " (" + files.length + ")"}));
-    const tg = () => { const o = box.style.display === "none"; box.style.display = o ? "" : "none"; arrow.textContent = o ? "▾ " : "▸ "; };
+    const tg = () => { const o = sub.style.display === "none"; sub.style.display = o ? "" : "none"; arrow.textContent = o ? "▾ " : "▸ "; };
     arrow.addEventListener("click", tg); head.lastChild.addEventListener("click", tg); head.lastChild.style.cursor = "pointer";
-    body.append(head, box);
+    body.append(head, sub);
   }
   const act = async (action, ask) => {
     const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
@@ -1440,7 +1440,7 @@ function renderEmpty(items) {
   for (const it of items) {
     const cb = h("input", {type: "checkbox"}); cb.checked = !emptyOff.has(it.path); cb.dataset.path = it.path;
     cb.addEventListener("change", () => { if (cb.checked) emptyOff.delete(it.path); else emptyOff.add(it.path); emptyMaster(); });
-    box.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:6px 12px"}, cb,
+    sub.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:6px 12px"}, cb,
       h("span", {text: it.path + (it.nested ? " (+" + it.nested + " вложенных)" : "")}),
       h("span", {class: "meta", text: it.cloud ? (it.local ? "облако и устройство" : "облако") : "только устройство"})));
   }

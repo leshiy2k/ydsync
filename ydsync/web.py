@@ -44,6 +44,7 @@ from . import mover
 from .auth import AuthError
 from .db import sub_range
 from .selection import norm
+from . import names as _names
 from .api import Cancelled
 
 log = logging.getLogger("ydsync.web")
@@ -174,7 +175,8 @@ class App:
                         done += 1
                 else:
                     if os.path.lexists(lp):
-                        dest = os.path.join(eng.archive_root, datetime.date.today().isoformat(), *[x for x in p.split("/") if x])
+                        dest = os.path.join(eng.archive_root, datetime.date.today().isoformat(),
+                                            *[_names.sanitize_win(x) if eng.fs_win else x for x in p.split("/") if x])
                         if os.path.lexists(dest):
                             dest += ".%d" % int(time.time())
                         try:
@@ -889,7 +891,7 @@ class App:
         for k, v in eng.places.items():
             if k != cur and overlap(v):
                 raise ValueError("папка пересекается с привязкой «%s» (%s)" % (k, v))
-        probe = os.path.join(d, ".ydsync-write-test")
+        probe = os.path.join(d, ".ydsync-write-test.%d.%d" % (os.getpid(), threading.get_ident()))
         try:
             with open(probe, "w") as f:
                 f.write("x")

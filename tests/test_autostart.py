@@ -69,9 +69,6 @@ class TestWindowsTask(unittest.TestCase):
         self.assertFalse(autostart._win_status(name)[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestTrayAutostart(unittest.TestCase):
     def test_tray_command_and_plist(self):
@@ -175,3 +172,7 @@ class TestFrozenDir(unittest.TestCase):
         with mock.patch.object(autostart.sys, "platform", "darwin"), mock.patch.object(autostart.sys, "executable", exe), \
                 mock.patch.object(autostart.os.path, "realpath", lambda p: p):
             self.assertEqual(autostart.frozen_dir(), "/Applications/ydsync.app/Contents/Resources/app")
+
+
+if __name__ == "__main__":
+    unittest.main()
