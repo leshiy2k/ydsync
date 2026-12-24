@@ -1,0 +1,346 @@
+"""Engine: рабочие циклы: чтение всего диска, цикл синхронизации, слежение, демон, отчёт о состоянии."""
+import os
+import threading
+import time
+from .api import ApiError
+from .enghelp import log
+from .watcher import Watcher
+
+
+class RunMixin:
+    def stop_index_all(self):
+        """Остановить чтение всего диска: уже прочитанное остаётся, непрочитанное можно дочитать позже."""
+        if self.index_state in ("pending", "running"):
+            self.index_cancel.set()
+            if self.index_state == "pending":
+                self.index_state = "idle"
+                self.index_cancel.clear()
+        self.index_tries = 0
+
+    def request_index_all(self):
+        self.index_cancel.clear()
+        self.index_tries = 0
+        if self.index_state not in ("pending", "running"):
+            self.index_state = "pending"
+        self.request_cycle()
+
+    def run_index_all(self):
+        """Дочитывает все ещё не прочитанные папки диска (без скачивания): нужно для поиска по всему диску."""
+        self.index_state = "running"
+        self.index_tries = getattr(self, "index_tries", 0) + 1
+        self.phase = "чтение всего диска для поиска"
+        targets = [(p, True) for p in self.db.unscanned_dirs()]
+        if "/" not in self.scanned:
+            targets.insert(0, ("/", True))
+        self.index_mode = True
+        try:
+            self.scan(targets)
+        finally:
+            self.index_mode = False
+        if self.index_cancel.is_set():
+            self.index_cancel.clear()
+            self.index_state, self.index_tries = "idle", 0
+            log.info("чтение всего диска остановлено пользователем")
+            return
+        if self.interrupt.is_set() or self.fatal or self.errors or self.db.has_unscanned() or "/" not in self.scanned:
+            self.index_state = "pending" if self.index_tries < 5 else "idle"     # не зацикливаться на недоступных папках
+            return
+        self.index_tries = 0
+        self.index_state = "done"
+        log.info("весь диск прочитан: индекс готов для поиска")
+
+    # ---------- циклы ----------
+    def cycle(self, full=False, force=False):
+        self.errors = 0
+        self.fatal = None
+        self.pending_files = self.pending_bytes = 0
+        self.dirs_done = 0
+        self.reload_pins()
+        self.rule_paths = {rp for rp, inc in self.sel.rules} | set(self.pins)
+        self.alive = set()
+        if self.prio and not self.dry:
+            self.run_priority()
+        self.phase = "обход облака"
+        roots = self.group_file_roots(self.roots())
+        targets = {}
+        self.walk_done = None
+        if full:
+            self.walk_begin()
+            for p in roots:
+                targets[p] = True
+        else:
+            rd = self.recent_dirs()
+            for p in rd:
+                targets.setdefault(p, False)
+            if not rd and self.cfg.get("fast_recent", True) and not self.dry:
+                # Яндекс может обновить список last-uploaded с задержкой после смены revision:
+                # через 45 с и ещё раз через 45 с спросим повторно, не дожидаясь полного обхода
+                self.recheck_at = time.time() + 45
+                self.recheck_left = 2
+            for p in self.candidates():
+                if p not in self.scanned:
+                    targets[p] = True
+            for p in roots:
+                targets.setdefault(p, False)
+            for p in self.db.hot_dirs(time.time()):
+                if self.descend(p):
+                    targets.setdefault(p, False)
+        # скачивание идёт сразу, параллельно с локальным обходом для выгрузки (канал позволяет оба направления);
+        # изменённые на устройстве файлы скачивание не трогает (local_changed), их решает выгрузка.
+        # Пока ни один полный обход облака не завершён, индекс неполный: файлы, которых в нём ещё нет,
+        # выглядели бы «новыми на устройстве», поэтому выгрузку откладываем.
+        first_walk_done = bool(float(self.db.meta_get("last_full", 0) or 0))
+        adopt_only = bool(self.cfg.get("adopt_local") and not self.cfg.get("upload_enabled"))
+        will_up = bool((self.cfg.get("upload_enabled") or adopt_only) and not self.dry and not self.fatal
+                       and not self.interrupt.is_set() and first_walk_done
+                       and (self.up.should_run() if self.cfg.get("upload_enabled") else self.up.adopt_due()))
+        if will_up:
+            self.up.running = True      # до старта очереди: удалённое на устройстве скачивание не воскресит
+        self.start_stream()
+        try:
+            if will_up:
+                self.phase = "поиск изменений на устройстве"
+                try:
+                    self.up.run()
+                except ApiError as e:
+                    self.errors += 1
+                    log.error("выгрузка: %s", e)
+                finally:
+                    self.up.running = False
+            elif (self.cfg.get("upload_enabled") and not first_walk_done and not self.dry and not self.fatal
+                  and not self.interrupt.is_set() and (self.up.unindexed_due() or self.up.ok_big_upload)):
+                # индекс облака ещё неполный, обычная выгрузка ждёт; новые папки, которых в облаке заведомо нет, идут сразу
+                self.phase = "выгрузка новых папок"
+                self.up.running = True
+                try:
+                    self.up.run_unindexed()
+                except ApiError as e:
+                    self.errors += 1
+                    log.error("выгрузка новых папок: %s", e)
+                finally:
+                    self.up.running = False
+            self.phase = "обход облака"
+            self.scan(list(targets.items()))
+        finally:
+            self.stop_stream()
+        if full and not self.errors and not self.interrupt.is_set() and not self.fatal:
+            self.db.meta_set("last_full", time.time())
+            self.db.meta_set("walk_start", 0)               # проход завершён целиком
+        if not self.dry and not self.interrupt.is_set() and (full or time.time() - self._compact_at >= 600):
+            # условия сворачивания проверяются по каждой папке отдельно (обход её подпапок завершён, все файлы выбраны,
+            # исключений нет), поэтому ошибка в другом месте или незавершённый общий обход ему не мешают
+            self._compact_at = time.time()
+            try:
+                self.compact_selection()
+            except Exception:
+                log.exception("сворачивание выбора")
+        self.walk_done = None
+        if (not self.dry and not self.fatal and not self.errors and not self.interrupt.is_set()
+                and (full or (self.rules_dirty and time.time() - self.rules_checked >= 600)
+                     or time.time() - self.rules_checked >= 6 * 3600)):
+            try:
+                self.prune_dead_rules()
+            except Exception:
+                log.exception("проверка правил выбора")
+        self.phase = "загрузка"
+        self.reconcile()
+        if self.index_state in ("pending", "running") and not self.interrupt.is_set() and not self.fatal:
+            self.run_index_all()
+        self.phase = "очистка"
+        self.cleanup(force)
+        self.phase = "ожидание"
+        return not self.errors and not self.interrupt.is_set()
+
+    def restart_watch(self):
+        """Привязки изменились: слежение нужно перестроить (новые папки на другом томе)."""
+        if self.watcher is not None:
+            self.watcher.stop()
+            self.watcher = None
+        self._watch_failed = False
+        self.maybe_watch()
+
+    def maybe_watch(self):
+        """Включает/выключает inotify-наблюдателя по настройкам (меняются на лету)."""
+        want = bool(self.cfg.get("upload_enabled") and self.cfg.get("upload_instant")) and not self.dry
+        if want and self.watcher is None and not self._watch_failed:
+            w = Watcher(self)
+            if w.start():
+                self.watcher = w
+            else:
+                self._watch_failed = True
+        elif not want and self.watcher is not None:
+            self.watcher.stop()
+            self.watcher = None
+
+    def instant_pass(self):
+        """Точечная выгрузка по событиям inotify и по истёкшей выдержке удалений."""
+        if (self.watcher is None and not self.up.gone_first) or self.paused or self.fatal or not self.cfg.get("upload_enabled"):
+            return
+        dirs = set()
+        if self.watcher is not None:
+            for ld in self.watcher.take_ready():
+                if os.path.isdir(ld):
+                    dirs.add(self.up.remote_of(ld))
+        dirs |= set(self.up.grace_dirs())
+        if not dirs:
+            return
+        self.in_cycle = True
+        self.phase = "выгрузка"
+        try:
+            self.up.run(sorted(dirs))
+        except ApiError as e:
+            self.errors += 1
+            log.error("выгрузка: %s", e)
+        except Exception:
+            log.exception("точечная выгрузка")
+        finally:
+            self.in_cycle = False
+            self.phase = "ожидание"
+
+    def check_same_mount(self):
+        """Архив и зеркало в разных точках монтирования (в Docker — два отдельных -v): rename между ними даёт EXDEV,
+        и перенос в архив превращается в копирование с удалением. Проверяем пробным переименованием и предупреждаем."""
+        import errno
+        a = os.path.join(self.archive_root, ".ydsync-mnt-test")
+        b = os.path.join(self.tmpdir, ".ydsync-mnt-test")
+        try:
+            os.makedirs(self.archive_root, exist_ok=True)
+            os.makedirs(self.tmpdir, exist_ok=True)
+            open(a, "w").close()
+            try:
+                os.rename(a, b)
+                os.remove(b)
+                return True
+            except OSError as e:
+                if e.errno == errno.EXDEV:
+                    log.warning("архив (%s) и зеркало (%s) лежат в разных точках монтирования: перенос в архив и "
+                                "возврат из него будут копировать данные, а не переименовывать. В Docker смонтируй "
+                                "общую родительскую папку одним -v (например, -v /volume2/YDsync:/data)",
+                                self.archive_root, self.root)
+                    return False
+                raise
+            finally:
+                for x in (a, b):
+                    try:
+                        os.remove(x)
+                    except OSError:
+                        pass
+        except OSError as e:
+            log.debug("проверка точек монтирования: %s", e)
+            return None
+
+    def daemon(self):
+        poll = self.cfg["poll_seconds"]
+        self.db.start_background()
+        from . import archive as _ar
+        threading.Thread(target=_ar.worker, args=(self,), daemon=True, name="aidx").start()
+        try:
+            self.check_same_mount()
+        except Exception:
+            log.exception("проверка точек монтирования")
+        try:
+            self.clean_open_cache()
+        except Exception:
+            log.exception("очистка кэша открытых файлов")
+        retry = True
+        while True:
+            self.wake.clear()
+            self.interrupt.clear()
+            while self.paused or self.halted:   # перенос папки зеркала или аварийная остановка
+                self.phase = "ОСТАНОВЛЕН пользователем" if self.halted else "перенос папки"
+                self.wake.wait(1)
+                self.wake.clear()
+            self.phase = "проверка"
+            try:
+                if not self.api.store.token():
+                    # токена нет (первый запуск): не долбим API, ждём входа через веб-интерфейс
+                    if not self.need_login:
+                        log.info("нужен вход в Яндекс: открой веб-интерфейс и нажми «Войти»")
+                    self.need_login = True
+                    self.phase = "нужен вход в Яндекс"
+                    self.wake.wait(5)
+                    self.wake.clear()
+                    continue
+                self.need_login = False
+                self.api.store.maybe_refresh()
+                self.sel.reload_if_changed()
+                sig = self.signature()
+                last_full = float(self.db.meta_get("last_full", 0))
+                rev = str(self.api.revision())
+                full_due = (time.time() - last_full > self.cfg["full_scan_hours"] * 3600
+                            or self.full_requested)
+                self.full_requested = False
+                recheck = False
+                if self.recheck_at and time.time() >= self.recheck_at:
+                    self.recheck_left -= 1
+                    self.recheck_at = time.time() + 45 if self.recheck_left > 0 else 0.0
+                    try:
+                        found = self.recent_dirs()
+                    except Exception:
+                        found = []
+                    if found:
+                        self.lu_carry |= set(found)
+                        self.recheck_at, recheck = 0.0, True
+                changed = (recheck or rev != self.db.meta_get("revision") or sig != self.db.meta_get("sig")
+                           or self.index_state == "pending"
+                           or any(t["state"] != "готово" for t in self.prio)
+                           or (self.cfg.get("upload_enabled") and self.up.should_run()))
+                if full_due or changed or retry:
+                    log.info("цикл: %s", "полный" if full_due else "быстрый")
+                    self.in_cycle = True
+                    try:
+                        ok = self.cycle(full=full_due)
+                    finally:
+                        self.in_cycle = False
+                    retry = not ok
+                    if ok:
+                        self.db.meta_set("revision", rev)
+                        self.db.meta_set("sig", sig)
+            except ApiError as e:
+                log.error("%s", e)
+                retry = True
+            except Exception:
+                log.exception("ошибка цикла")
+                retry = True
+            self.phase = "ожидание"
+            try:
+                self.maybe_watch()
+            except Exception:
+                log.exception("inotify")
+            self.maybe_trash()
+            try:
+                self.clean_archive()
+            except Exception:
+                log.exception("очистка архива")
+            if time.time() - self._ev_pruned > 86400:
+                self._ev_pruned = time.time()
+                try:
+                    self.db.events_prune()
+                except Exception:
+                    log.exception("очистка журнала событий")
+            deadline = time.time() + poll
+            while not self.wake.is_set() and time.time() < deadline:
+                self.wake.wait(min(1.0, max(0.05, deadline - time.time())))
+                if not self.wake.is_set():
+                    self.instant_pass()
+
+    # ---------- отчёт ----------
+    def status(self):
+        sel_n = sel_b = ok_n = ok_b = 0
+        for r in self.db.iter_files_local():
+            if not self.wanted(r["path"]):
+                continue
+            sel_n += 1
+            sel_b += r["size"] or 0
+            if r["lm"] is not None and r["lm"] == r["md5"] and r["ls"] == r["size"]:
+                ok_n += 1
+                ok_b += r["size"] or 0
+        total = self.db.qr("SELECT COUNT(*) c FROM nodes WHERE type='file'")[0]["c"]
+        lf = self.db.meta_get("last_full")
+        try:
+            lf = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(lf)))
+        except (TypeError, ValueError):
+            lf = "ещё не было"
+        return {"в индексе файлов": total, "выбрано файлов": sel_n, "выбрано байт": sel_b,
+                "скачано файлов": ok_n, "скачано байт": ok_b,
+                "последний полный обход": lf}

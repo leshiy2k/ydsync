@@ -109,6 +109,7 @@ class TestSync(Base):
         lp = self.m("/a/f.txt")
         # «чужая» копия: тот же размер, другое содержимое, но время как в облаке: быстрый режим поверит времени
         import ydsync.engine as E
+        import ydsync.engine_dl as D              # is_synced живёт здесь: имя md5_file подменяем в этом модуле
         self.db.local_del("/a/f.txt")
         with open(lp, "wb") as f:
             f.write(b"XXXXXX")
@@ -116,8 +117,8 @@ class TestSync(Base):
         os.utime(lp, (ts, ts))
         self.cfg["adopt_fast"] = True
         called = []
-        orig = E.md5_file
-        E.md5_file = lambda p: (called.append(p), orig(p))[1]
+        orig = D.md5_file
+        D.md5_file = lambda p: (called.append(p), orig(p))[1]
         try:
             self.assertTrue(self.eng.is_synced(self.db.q("SELECT path,md5,size,modified FROM nodes WHERE path='/a/f.txt'")[0]))
             self.assertEqual(called, [])                 # md5 не читали
@@ -127,7 +128,7 @@ class TestSync(Base):
             self.assertFalse(self.eng.is_synced(self.db.q("SELECT path,md5,size,modified FROM nodes WHERE path='/a/f.txt'")[0]))
             self.assertEqual(called, [lp])
         finally:
-            E.md5_file = orig
+            D.md5_file = orig
 
     def test_single_file_rules_share_one_listing(self):
         for i in range(6):
