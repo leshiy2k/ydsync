@@ -599,13 +599,13 @@ function histGo(d) { const i = hp.i + d; if (i >= 0 && i < hist.length) { hp.i =
 function viewItems() {
   const q = filterText.trim().toLowerCase();
   const a = rawItems.filter(e => !q || e.name.toLowerCase().includes(q));
-  const byName = (x, y) => x.name.localeCompare(y.name, "ru", {numeric: true, sensitivity: "base"});
+  const byName = (x, y) => x.name.localeCompare(y.name, "en", {numeric: true, sensitivity: "base"});
   a.sort((x, y) => {
     if ((x.type === "dir") !== (y.type === "dir")) return x.type === "dir" ? -1 : 1;
     let r = 0;
     if (sortKey === "size") r = (x.size || 0) - (y.size || 0);
     else if (sortKey === "date") r = (x.modified || "").localeCompare(y.modified || "");
-    else if (sortKey === "type") r = typeOf(x).localeCompare(typeOf(y), "ru");
+    else if (sortKey === "type") r = typeOf(x).localeCompare(typeOf(y), "en");
     else r = byName(x, y);
     return (r || byName(x, y)) * sortDir;
   });
