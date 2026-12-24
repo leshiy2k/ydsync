@@ -956,3 +956,40 @@ class TestAllWantedWhenCompact(TestWeb):
         for d in ("/a/sub", "/a/sub/deep"):
             self.eng.scan_dir(d, False, force=True)
         self.assertFalse(self._entry().get("all_wanted"))
+
+
+class TestPendingAct(TestWeb):
+    def _mk(self):
+        base = os.path.join(self.eng.root, "новая")
+        os.makedirs(base)
+        paths = []
+        for n in ("a.tmp", "b.txt", "c.txt"):
+            with open(os.path.join(base, n), "wb") as f:
+                f.write(b"x" + n.encode())
+            paths.append("/новая/" + n)
+        self.eng.up.pending_paths = set(paths)
+        self.eng.up.blocked_upload = 3
+        return base, paths
+
+    def test_skip_marks_noup_and_leaves_file(self):
+        base, paths = self._mk()
+        r = self.post("/api/pending_act", {"paths": [paths[0]], "action": "skip"})
+        self.assertEqual(r["done"], 1)
+        self.assertTrue(os.path.exists(os.path.join(base, "a.tmp")))
+        self.assertIn(paths[0], self.eng.db.noup_all())
+        self.assertNotIn(paths[0], self.eng.up.pending_paths)
+        self.assertEqual(self.eng.up.blocked_upload, 2)
+
+    def test_delete_moves_to_archive(self):
+        base, paths = self._mk()
+        r = self.post("/api/pending_act", {"paths": [paths[0], "/не/в/списке.txt"], "action": "delete"})
+        self.assertEqual(r["done"], 1)
+        self.assertFalse(os.path.exists(os.path.join(base, "a.tmp")))
+        found = [f for _d, _s, fs in os.walk(self.eng.archive_root) for f in fs if f == "a.tmp"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(self.eng.up.pending_paths, {paths[1], paths[2]})
+
+    def test_unknown_action_rejected(self):
+        base, paths = self._mk()
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/pending_act", {"paths": paths, "action": "boom"})

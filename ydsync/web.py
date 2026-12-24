@@ -139,7 +139,64 @@ class App:
                 self.cache.pop(k, None)
         return items, "cloud"
 
-    def pending_up(self, limit=5000):
+    def pending_act(self, paths, action):
+        """Решение по файлам, ждущим выгрузки: skip — не выгружать (пока файл не изменится), delete — убрать с устройства
+        в архив (облако не трогаем: этих файлов там нет). Папки раскрываются в файлы. Возвращает {"done", "left"}."""
+        import datetime
+        if action not in ("skip", "delete"):
+            raise ValueError("action")
+        eng, up = self.eng, self.eng.up
+        done = 0
+        with self.lock:
+            pend = set(up.pending_paths)
+            for raw in paths[:20000]:
+                p = norm(raw)
+                if p not in pend:
+                    continue
+                lp = eng.local_path(p)
+                files = []
+                if os.path.isdir(lp):
+                    for dp, _dn, fn in os.walk(lp):
+                        files += [os.path.join(dp, f) for f in fn]
+                elif os.path.isfile(lp):
+                    files = [lp]
+                if action == "skip":
+                    base = lp
+                    for f in files:
+                        try:
+                            st = os.stat(f)
+                        except OSError:
+                            continue
+                        rel = os.path.relpath(f, base) if os.path.isdir(lp) else ""
+                        fp = posixpath.join(p, *rel.split(os.sep)) if rel else p
+                        eng.db.noup_put(fp, st.st_size, st.st_mtime)
+                        up.pending_paths.discard(fp)
+                        done += 1
+                else:
+                    if os.path.lexists(lp):
+                        dest = os.path.join(eng.archive_root, datetime.date.today().isoformat(), *[x for x in p.split("/") if x])
+                        if os.path.lexists(dest):
+                            dest += ".%d" % int(time.time())
+                        try:
+                            os.makedirs(os.path.dirname(dest), exist_ok=True)
+                            shutil.move(lp, dest)
+                            done += max(1, len(files))
+                        except OSError as e:
+                            log.warning("не убрал %s: %s", lp, e)
+                            continue
+                        eng.prune(os.path.dirname(lp))
+                    for x in [x for x in up.pending_paths if x == p or x.startswith(p + "/")]:
+                        up.pending_paths.discard(x)
+                up.pending_paths.discard(p)
+            up.pending_ver += 1
+            if up.blocked_upload:
+                up.blocked_upload = max(0, up.blocked_upload - done)
+        self.cache.clear()
+        eng.ev("список выгрузки: " + ("не выгружать" if action == "skip" else "убрано в архив"), "", "%d" % done)
+        log.info("список выгрузки: %s, файлов %d", action, done)
+        return {"done": done, "left": len(up.pending_paths)}
+
+    def pending_up(self, limit=20000):
         """Файлы и папки на устройстве, ещё не выгруженные в облако (в том числе ждущие подтверждения max_upload)."""
         up = self.eng.up
         paths = sorted(up.pending_paths)
@@ -1527,6 +1584,11 @@ def make_handler(app, user, password):
                     if not isinstance(paths, list) or not paths:
                         raise ValueError("paths")
                     return self._send(200, app.remove(paths[:200]))
+                elif path == "/api/pending_act":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.pending_act([str(x) for x in paths], body.get("action")))
                 elif path == "/api/up_confirm":
                     what = body.get("what")
                     if what == "upload":

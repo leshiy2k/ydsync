@@ -485,21 +485,53 @@ async function showPendingUp() {
   try { j = await api("/api/pending_up"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
   const old = $("upbox"); if (old) old.remove();
   const byDir = {};
-  for (const p of j.items) { const d = p.slice(0, p.lastIndexOf("/")) || "/"; (byDir[d] = byDir[d] || []).push(p.slice(p.lastIndexOf("/") + 1)); }
+  for (const p of j.items) { const d = p.slice(0, p.lastIndexOf("/")) || "/"; (byDir[d] = byDir[d] || []).push(p); }
+  const checks = new Map();                                    // путь -> флажок
+  const dirChecks = [];
+  const cnt = h("span", {class: "meta", text: ""});
+  const upd = () => { let n = 0; for (const [, c] of checks) if (c.checked) n++; cnt.textContent = "Отмечено: " + n; for (const b of acts) b.disabled = !n; };
   const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
   for (const d of Object.keys(byDir).sort()) {
-    const det = h("details", {}, h("summary", {text: d + " (" + byDir[d].length + ")"}));
-    for (const n of byDir[d]) det.append(h("div", {class: "meta", style: "padding-left:18px", text: n}));
-    body.append(det);
+    const files = byDir[d];
+    const dc = h("input", {type: "checkbox"});
+    const box = h("div", {style: "display:none;padding-left:34px"});
+    const arrow = h("span", {text: "▸ ", style: "cursor:pointer"});
+    const fc = [];
+    for (const p of files) {
+      const c = h("input", {type: "checkbox"}); checks.set(p, c); fc.push(c);
+      c.addEventListener("change", () => { dc.checked = fc.every(x => x.checked); upd(); });
+      box.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c, h("span", {text: p.slice(p.lastIndexOf("/") + 1)})));
+    }
+    dc.addEventListener("change", () => { for (const c of fc) c.checked = dc.checked; upd(); });
+    dirChecks.push([dc, fc]);
+    const head = h("div", {style: "display:flex;gap:6px;align-items:center;padding:3px 0"}, dc, arrow, h("span", {text: d + " (" + files.length + ")"}));
+    const tg = () => { const o = box.style.display === "none"; box.style.display = o ? "" : "none"; arrow.textContent = o ? "▾ " : "▸ "; };
+    arrow.addEventListener("click", tg); head.lastChild.addEventListener("click", tg); head.lastChild.style.cursor = "pointer";
+    body.append(head, box);
   }
+  const act = async (action, ask) => {
+    const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
+    if (!paths.length || !confirm(ask.replace("%n", paths.length))) return;
+    try { await api("/api/pending_act", {paths, action}); } catch (e) { alert("Ошибка: " + e.message); return; }
+    box.remove(); refreshStatus(); showPendingUp();
+  };
+  const bSkip = h("button", {text: "Не выгружать отмеченные", title: "Остаются на устройстве, в облако не уходят, пока файл не изменится", on: {click: () => act("skip", "Не выгружать в облако %n файлов?\nОни останутся на устройстве; снова пойдут в облако, только если файл изменится.")}});
+  const bDel = h("button", {text: "Убрать в архив отмеченные", title: "Файлы переносятся с устройства в архив; в облаке их нет", on: {click: () => act("delete", "Убрать с устройства в архив %n файлов (из архива можно вернуть)?")}});
+  const acts = [bSkip, bDel];
+  const all = h("input", {type: "checkbox"});
+  all.addEventListener("change", () => { for (const [, c] of checks) c.checked = all.checked; for (const [dc] of dirChecks) dc.checked = all.checked; upd(); });
+  const go = h("button", {class: "pri", text: "Выгрузить всё остальное", on: {click: async () => { await api("/api/up_confirm", {what: "upload"}); box.remove(); refreshStatus(); }}});
   const box = h("div", {id: "upbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
-    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(900px,94vw);height:min(80vh,700px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
-      h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line)"},
+    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
+      h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
         h("b", {text: "Ждут выгрузки в облако: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
         h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      h("div", {style: "padding:8px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, bSkip, bDel, h("span", {style: "flex:1"}), go),
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
+  upd();
 }
 const selEntries = () => items.filter(e => sel.has(e.path));
 // для кнопок «Скопировать ссылку», «Сохранить на компьютере», «Скачать»: если справа ничего не выбрано, действуют на открытую папку
