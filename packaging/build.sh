@@ -49,7 +49,7 @@ Architecture: all
 Depends: python3 (>= 3.9), util-linux
 Recommends: python3-pyqt5
 Maintainer: ydsync <root@localhost>
-Description: одностороннее зеркало Яндекс Диска с веб-интерфейсом
+Description: зеркало Яндекс Диска с веб-интерфейсом
  Выбор папок и файлов галочками, принудительное скачивание, удаление копии при снятии выбора.
  Работает на документированном REST API Яндекс Диска.
 EOC
