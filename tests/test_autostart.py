@@ -162,3 +162,16 @@ class TestMacBootstrap(unittest.TestCase):
                 self.skipTest("нет PyQt5")
         from ydsync import tray
         self.assertFalse(tray.mac_bootstrap())
+
+
+class TestFrozenDir(unittest.TestCase):
+    def test_mac_bundle_main_exe_maps_to_resources_app(self):
+        from unittest import mock
+        exe = "/Applications/ydsync.app/Contents/MacOS/ydsync-tray"
+        with mock.patch.object(autostart.sys, "platform", "darwin"), mock.patch.object(autostart.sys, "executable", exe), \
+                mock.patch.object(autostart.os.path, "realpath", lambda p: p):
+            self.assertEqual(autostart.frozen_dir(), "/Applications/ydsync.app/Contents/Resources/app")
+        exe = "/Applications/ydsync.app/Contents/Resources/app/ydsync-daemon"
+        with mock.patch.object(autostart.sys, "platform", "darwin"), mock.patch.object(autostart.sys, "executable", exe), \
+                mock.patch.object(autostart.os.path, "realpath", lambda p: p):
+            self.assertEqual(autostart.frozen_dir(), "/Applications/ydsync.app/Contents/Resources/app")

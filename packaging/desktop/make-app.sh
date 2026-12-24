@@ -26,6 +26,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
-# главный исполняемый файл приложения: сам трей (ссылка). Запуск через скрипт с exec прячет значок в строке меню macOS 26.
+# главный исполняемый файл приложения: сам трей, настоящий файл (codesign не принимает ссылку), рядом ссылка _internal на
+# общие библиотеки. Запуск через скрипт с exec прячет значок в строке меню macOS 26.
 # Установку из образа и включение автозапуска при первом запуске выполняет сам ydsync-tray (tray.mac_bootstrap).
-ln -s ../Resources/app/ydsync-tray "$APP/Contents/MacOS/ydsync-tray"
+cp "$APP/Contents/Resources/app/ydsync-tray" "$APP/Contents/MacOS/ydsync-tray"
+ln -s ../Resources/app/_internal "$APP/Contents/MacOS/_internal"

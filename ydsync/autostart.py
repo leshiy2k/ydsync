@@ -17,11 +17,20 @@ TASK_NAME = "ydsync"
 LABEL = "io.github.leshiy2k.ydsync"
 
 
+def frozen_dir():
+    """Папка с программами ydsync, ydsync-daemon, ydsync-tray в собранном виде. В ydsync.app (macOS) трей запускается
+    из Contents/MacOS (главный исполняемый файл), остальные программы лежат в Contents/Resources/app."""
+    d = os.path.dirname(os.path.realpath(sys.executable))
+    if sys.platform == "darwin" and d.endswith(os.sep + "Contents" + os.sep + "MacOS"):
+        return os.path.join(os.path.dirname(d), "Resources", "app")
+    return d
+
+
 def daemon_command():
     """Команда запуска демона: [исполняемый файл, аргументы...]. В Windows без консольного окна (pythonw)."""
     exe = sys.executable
     if getattr(sys, "frozen", False):                       # собранный вид (PyInstaller): рядом лежит ydsync-daemon
-        return [os.path.join(os.path.dirname(exe), "ydsync-daemon" + (".exe" if os.name == "nt" else ""))]
+        return [os.path.join(frozen_dir(), "ydsync-daemon" + (".exe" if os.name == "nt" else ""))]
     if os.name == "nt":
         w = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(w):
@@ -221,7 +230,7 @@ TRAY_LABEL = LABEL + ".tray"
 
 def tray_command():
     if getattr(sys, "frozen", False):
-        return [os.path.join(os.path.dirname(sys.executable), "ydsync-tray" + (".exe" if os.name == "nt" else "")), "--minimized"]
+        return [os.path.join(frozen_dir(), "ydsync-tray" + (".exe" if os.name == "nt" else "")), "--minimized"]
     return daemon_command()[:-2] + ["-m", "ydsync.tray", "--minimized"]
 
 

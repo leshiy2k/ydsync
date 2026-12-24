@@ -1132,7 +1132,8 @@ def mac_bootstrap():
             return True
     mark = os.path.join(app_dir(), ".autostart-set")
     if not os.path.exists(mark):                         # первый запуск: автозапуск демона и значка при входе
-        cli = os.path.join(os.path.dirname(exe), "ydsync")
+        from . import autostart
+        cli = os.path.join(autostart.frozen_dir(), "ydsync")
         try:
             r = subprocess.run([cli, "autostart", "on"], capture_output=True, text=True, timeout=60)
             tlog("автозапуск включён (код %d) %s" % (r.returncode, (r.stdout + r.stderr).strip()[:200]))
