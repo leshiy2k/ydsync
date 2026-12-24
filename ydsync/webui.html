@@ -134,7 +134,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 </header>
 <nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
 <main>
-  <div id="banners"></div>
+  <div id="banners" style="max-height:35vh;overflow-y:auto"></div>
   <section id="tab-tree">
     <div class="xtool">
       <button id="bBack" title="Назад (Alt+←)">←</button><button id="bFwd" title="Вперёд (Alt+→)">→</button><button id="bUp" title="Вверх (Backspace)">↑</button>
@@ -231,6 +231,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
   </div></div>
 <div id="jobs"></div>
 <script>
+const prioOpen = {reread: false, dl: false};      // раскрыты ли списки задач очереди в плашках
 "use strict";
 const $ = id => document.getElementById(id);
 let cur = "/", treeJson = "", busy = false, tab = "tree", actOpen = false, failOpen = false;
@@ -412,7 +413,27 @@ async function refreshStatus() {
     title: "Открыть список файлов, которые не скачиваются",
     text: "❌ Не скачивается файлов: " + s.failed + " — нажми, чтобы увидеть список (повтор раз в сутки)",
     on: {click: () => { failOpen = true; $("failpanel").style.display = ""; loadFailed(); $("failpanel").scrollIntoView({block: "nearest"}); refreshStatus(); }}}));
-  for (const t of (s.prio || [])) if (!(t.mode === "reread" && t.state === "готово")) b.append(h("div", {class: "banner", style: "cursor:pointer", title: "Перейти к " + t.path, on: {click: () => reveal(t.path)}, text: (t.mode === "reread" ? "🔄 Перечитываю: " : "⬇ Вне очереди: ") + t.path + " — " + t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "")}));
+  // задачи очереди: одна плашка на вид задач (папок бывает сотни), подробности раскрываются по клику
+  const prio = (s.prio || []).filter(t => !(t.mode === "reread" && t.state === "готово"));
+  for (const [kind, ico, label] of [["reread", "🔄", "Перечитываю"], ["dl", "⬇", "Вне очереди"]]) {
+    const ts = prio.filter(t => (t.mode === "reread") === (kind === "reread"));
+    if (!ts.length) continue;
+    const cur = ts.find(t => t.state !== "в очереди") || ts[0];
+    const prog = t => t.state + (t.files ? " (" + t.done + " из " + t.files + " файлов, " + fmt(t.bytes) + ")" : "");
+    const open = !!prioOpen[kind];
+    const bn = h("div", {class: "banner", style: "padding:0;display:block"});
+    bn.append(h("div", {style: "cursor:pointer;padding:8px 12px;display:flex;gap:8px;align-items:center", title: open ? "Свернуть список" : "Показать список",
+      on: {mousedown: () => { prioOpen[kind] = !prioOpen[kind]; refreshStatus(); }}},
+      h("span", {text: (open ? "▾ " : "▸ ") + ico + " " + label + (ts.length > 1 ? " (" + ts.length + ")" : "") + ": " + cur.path + " — " + prog(cur),
+                 style: "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"})));
+    if (open) {
+      const L = h("div", {style: "max-height:22vh;overflow-y:auto;padding:0 12px 8px 30px"});
+      for (const t of ts) L.append(h("div", {style: "cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis", title: "Перейти к " + t.path,
+        on: {click: () => reveal(t.path)}, text: t.path + " — " + prog(t)}));
+      bn.append(L);
+    }
+    b.append(bn);
+  }
   if (s.move && s.move.state === "running") b.append(h("div", {class: "banner", text: "Перенос папки зеркала в " + s.move.to + ": " + (s.move.mode === "rename" ? "переименование…" : fmt(s.move.done) + " из " + fmt(s.move.total))}));
   if (s.move && s.move.state === "done") { b.append(h("div", {class: "banner", text: "Перенос завершён, демон перезапускается…"})); if (!window.restarting) waitRestart($("phase")); }
   const ps = s.places_state;
