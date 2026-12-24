@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .updater import Updater
 from . import config as cfgmod
+from . import autostart
 from . import mover
 from .auth import AuthError
 from .db import sub_range
@@ -112,7 +113,7 @@ class App:
         self.empty_state = {"state": "idle", "items": []}
         self.auth_state = {"state": "idle"}
         self._who = (0.0, "", None)
-        self.restart_fn = lambda: os._exit(3)      # демон поднимет systemd / docker restart policy
+        self.restart_fn = lambda: autostart.restart_self()      # systemd / docker / launchd / WinSW перезапустят сами, в Windows без службы запускаем новый процесс
         self.upd = Updater(cfg, db, restart=lambda: self.restart_fn())
         self.config_path = cfg.get("_path") or cfgmod.default_config_path()
 
@@ -1490,7 +1491,7 @@ def make_handler(app, user, password):
                 elif path == "/api/restart":
                     self._send(200, {"ok": True})
                     log.warning("веб: перезапуск по запросу")
-                    threading.Timer(0.5, lambda: os._exit(3)).start()
+                    threading.Timer(0.5, app.restart_fn).start()
                     return
                 elif path == "/api/confirm_delete":
                     app.eng.allow_big_delete()

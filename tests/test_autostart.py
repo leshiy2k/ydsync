@@ -88,6 +88,36 @@ class TestTrayAutostart(unittest.TestCase):
                 self.assertEqual(autostart.tray_command(),
                                  ["/usr/bin/open", "-g", "-a", "/Applications/ydsync.app", "--args", "--minimized"])
 
+    def test_restart_self_spawns_on_windows_without_service(self):
+        from unittest import mock
+        from ydsync import autostart
+        with mock.patch.object(autostart.os, "name", "nt"), mock.patch.object(autostart.os, "_exit") as ex, \
+                mock.patch.object(autostart.subprocess, "Popen") as po, \
+                mock.patch.dict(autostart.os.environ, {}, clear=False):
+            autostart.os.environ.pop("YDSYNC_SUPERVISED", None)
+            autostart.restart_self()
+        self.assertEqual(po.call_args.kwargs["env"]["YDSYNC_WAIT_PID"], str(os.getpid()))
+        ex.assert_called_once_with(3)
+
+    def test_restart_self_only_exits_under_supervisor(self):
+        from unittest import mock
+        from ydsync import autostart
+        with mock.patch.object(autostart.os, "name", "nt"), mock.patch.object(autostart.os, "_exit") as ex, \
+                mock.patch.object(autostart.subprocess, "Popen") as po, \
+                mock.patch.dict(autostart.os.environ, {"YDSYNC_SUPERVISED": "1"}):
+            autostart.restart_self()
+        po.assert_not_called()
+        ex.assert_called_once_with(3)
+
+    def test_wait_old_daemon_waits_for_pid(self):
+        from unittest import mock
+        from ydsync import autostart
+        seq = iter([True, True, False])
+        with mock.patch.dict(autostart.os.environ, {"YDSYNC_WAIT_PID": "4242"}), \
+                mock.patch.object(autostart, "pid_alive", lambda p: next(seq)), mock.patch.object(autostart.time, "sleep"):
+            autostart.wait_old_daemon(5)
+            self.assertNotIn("YDSYNC_WAIT_PID", autostart.os.environ)
+
     def test_mac_tray_plist_roundtrip(self):
         import plistlib
         import tempfile

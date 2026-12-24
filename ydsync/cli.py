@@ -5,6 +5,7 @@ import os
 import sys
 import time
 
+from . import autostart
 from . import config as cfgmod
 from .api import Api
 from .db import DB
@@ -113,6 +114,7 @@ def _stack_dump_on_signal():
 
 
 def main(argv=None):
+    autostart.wait_old_daemon()
     _stack_dump_on_signal()
     ap = argparse.ArgumentParser(prog="ydsync", description="Одностороннее зеркало Яндекс Диска")
     ap.add_argument("--config", default=cfgmod.default_config_path())
@@ -167,7 +169,6 @@ def main(argv=None):
         return auth_cmd(args)
 
     if args.cmd == "autostart":
-        from . import autostart
         if args.action == "service-config":
             print(autostart.winsw_xml(config=os.path.abspath(args.config)))
             print("<!-- Сохрани как ydsync-service.xml рядом с WinSW (ydsync-service.exe), затем в консоли администратора:\n"

@@ -10,6 +10,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 import tempfile
 from xml.sax.saxutils import escape
 
@@ -123,7 +124,8 @@ def winsw_xml(cmd=None, user=None, config=None, service_id="ydsync"):
   <description>ydsync: зеркало Яндекс Диска</description>
   <executable>%(exe)s</executable>
   <arguments>%(args)s</arguments>
-%(env)s  <env name="PYTHONUNBUFFERED" value="1"/>
+%(env)s  <env name="YDSYNC_SUPERVISED" value="1"/>
+  <env name="PYTHONUNBUFFERED" value="1"/>
   <serviceaccount>
     <username>%(user)s</username>
     <allowservicelogon>true</allowservicelogon>
@@ -226,6 +228,52 @@ def _lin(action):
 # ---------- значок в трее при входе (Windows, macOS; на Linux его ставит пакет) ----------
 RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 TRAY_LABEL = LABEL + ".tray"
+
+
+def pid_alive(pid):
+    if os.name == "nt":
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, int(pid))      # SYNCHRONIZE
+        if not h:
+            return False
+        try:
+            return ctypes.windll.kernel32.WaitForSingleObject(h, 0) == 0x102      # WAIT_TIMEOUT: ещё работает
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def wait_old_daemon(timeout=60):
+    """Демон, запущенный прежним при перезапуске (YDSYNC_WAIT_PID), ждёт его выхода: порт и база освобождаются."""
+    pid = os.environ.pop("YDSYNC_WAIT_PID", "")
+    if not pid.isdigit():
+        return
+    end = time.time() + timeout
+    while time.time() < end and pid_alive(pid):
+        time.sleep(0.3)
+
+
+def restart_self(code=3):
+    """Перезапуск демона из него самого (веб-интерфейс). Под systemd, launchd, Docker и службой WinSW достаточно выйти:
+    их перезапускают. Задание Планировщика Windows демон не перезапускает, поэтому запускаем новый процесс заранее:
+    он дождётся выхода этого."""
+    if os.name == "nt" and not os.environ.get("YDSYNC_SUPERVISED"):
+        env = dict(os.environ, YDSYNC_WAIT_PID=str(os.getpid()))
+        kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL, "env": env,
+              "close_fds": True}
+        flags = 0x00000008 | 0x00000200 | 0x08000000       # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+        try:
+            try:
+                subprocess.Popen(daemon_command(), creationflags=flags | 0x01000000, **kw)   # + BREAKAWAY_FROM_JOB
+            except OSError:
+                subprocess.Popen(daemon_command(), creationflags=flags, **kw)
+        except OSError:
+            pass
+    os._exit(code)
 
 
 def mac_bundle():
