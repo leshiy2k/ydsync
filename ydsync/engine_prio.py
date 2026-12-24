@@ -85,6 +85,11 @@ class PriorityMixin:
 
     def prio_status(self):
         with self.prio_lock:
+            now = time.time()                      # готовые задачи держим минуту; без этого плашка «готово» висела бы до следующей задачи
+            for t in self.prio:
+                if t["state"] == "готово":
+                    t.setdefault("fin", now)
+            self.prio = [t for t in self.prio if t["state"] != "готово" or (t.get("mode") != "reread" and now - t["fin"] < 60)]
             return [dict(t) for t in self.prio]
 
     def run_priority(self):

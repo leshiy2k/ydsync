@@ -2126,6 +2126,19 @@ class TestAdoptLocalWithoutUpload(Up):
         self.assertNotIn("+ /a\n", txt)
 
 
+class TestPrioStatusExpires(Up):
+    def test_finished_banner_disappears_after_a_minute(self):
+        import time
+        eng = self.eng
+        eng.prio = [{"path": "/a", "state": "готово", "files": 1, "bytes": 1, "done": 1, "added": time.time()},
+                    {"path": "/b", "mode": "reread", "state": "готово", "files": 1, "bytes": 1, "done": 1},
+                    {"path": "/c", "state": "в очереди", "files": 0, "bytes": 0, "done": 0}]
+        st = eng.prio_status()
+        self.assertEqual([t["path"] for t in st], ["/a", "/c"])          # готовая загрузка ещё видна, перечитывание уже нет
+        eng.prio[0]["fin"] -= 61
+        self.assertEqual([t["path"] for t in eng.prio_status()], ["/c"])
+
+
 class TestReread(Up):
     def setUp(self):
         super().setUp()
