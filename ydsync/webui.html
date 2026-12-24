@@ -169,18 +169,16 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <p class="chip" id="setmsg"></p></section>
   <section id="tab-empty" style="display:none"><div style="padding:8px 12px">
     <p class="meta">Ищу папки, в которых нет файлов ни в облаке, ни на устройстве (среди выбранных и уже прочитанных). Удалённые папки уходят в корзину Диска и исчезают с устройства.</p>
-    <button id="emptyscan">Найти пустые папки</button> <button id="emptystop" disabled>Остановить</button>
-    <label class="meta"><input type="checkbox" id="emptydeep"> и в невыбранных папках облака (читает облако через API, может идти долго)</label>
-    <label class="meta"><input type="checkbox" id="emptyexcl"> включая исключённые («−»)</label> <button id="emptydel" disabled>Удалить выбранные</button>
-    <span class="meta" id="emptymsg"></span>
-    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-top:8px;padding:4px 12px" title="Клик: все → никто → прежний выбор («–») → все"><input type="checkbox" id="emptyall"><b>Отметить все</b> <span id="emptycnt"></span></label>
+    <div class="xtool"><button id="emptyscan">Найти пустые папки</button><button id="emptystop" disabled>Остановить</button><button id="emptydel" disabled>Удалить выбранные</button><span class="meta" id="emptymsg"></span>
+      <label class="meta" style="flex-basis:100%"><input type="checkbox" id="emptydeep"> и в невыбранных папках облака (читает облако через API, может идти долго)</label>
+      <label class="meta" style="flex-basis:100%"><input type="checkbox" id="emptyexcl"> включая исключённые («−»)</label>
+      <label class="meta" style="display:flex;gap:8px;align-items:center;flex-basis:100%" title="Клик: все → никто → прежний выбор («–») → все"><input type="checkbox" id="emptyall"><b>Отметить все</b> <span id="emptycnt"></span></label></div>
     <div id="emptylist" class="list" style="margin-top:2px"></div></div></section>
   <section id="tab-trash" style="display:none"><div style="padding:8px 0">
     <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
-    <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span></div>
+    <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span><label class="meta" style="display:flex;gap:8px;align-items:center;flex-basis:100%" title="Клик: все → никто → прежний выбор («–») → все. Отмечаются загруженные строки; подгруженные при прокрутке тоже, пока «Отметить все» включено"><input type="checkbox" id="trall"><b>Отметить все</b> <span id="trcnt"></span></label></div>
     <div class="xtool" style="margin-top:6px;position:static;box-shadow:none"><button id="trImpScan">Посчитать, что не сохранено в архиве</button><button id="trImpGo" disabled>Сохранить недостающее в архив</button><button id="trImpStop" disabled>Остановить</button></div>
     <p class="meta" id="trimp"></p>
-    <label class="meta" style="display:flex;gap:8px;align-items:center;padding:4px 12px" title="Клик: все → никто → прежний выбор («–») → все. Отмечаются загруженные строки; подгруженные при прокрутке тоже, пока «Отметить все» включено"><input type="checkbox" id="trall"><b>Отметить все</b> <span id="trcnt"></span></label>
     <div id="trlist" class="xlist"></div><div id="trSent" class="meta" style="padding:10px 12px"></div></div></section>
   <section id="tab-arch" style="display:none"><div style="padding:8px 0">
     <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
