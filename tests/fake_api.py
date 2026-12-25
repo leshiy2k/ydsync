@@ -128,6 +128,13 @@ class Fake:
                 if u.path == "/v1/disk":
                     return self._json(200, {"revision": fake.rev, "user": {"login": "tester"},
                                             "total_space": 1100000000000, "used_space": 990000000000, "trash_size": 5000000000})
+                if u.path == "/v1/disk/resources/public":
+                    allp = sorted(fake.public)
+                    lim, off = int(q.get("limit", 20)), int(q.get("offset", 0))
+                    items = [{"path": "disk:" + x, "name": posixpath.basename(x), "type": "dir" if x in fake.dirs else "file",
+                              "size": len(fake.files.get(x, b"")), "modified": fake.mtime, "public_url": fake.public[x]}
+                             for x in allp[off:off + lim]]
+                    return self._json(200, {"items": items, "limit": lim, "offset": off})
                 if u.path == "/v1/disk/resources":
                     p = q["path"][5:]
                     p = p if p == "/" else p.rstrip("/")

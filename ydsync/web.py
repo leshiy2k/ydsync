@@ -118,6 +118,8 @@ class App:
         self._who = (0.0, "", None)
         self.restart_fn = lambda: autostart.restart_self()      # systemd / docker / launchd / WinSW перезапустят сами, в Windows без службы запускаем новый процесс
         self.upd = Updater(cfg, db, restart=lambda: self.restart_fn())
+        self._pub_lock = threading.Lock()
+        self.pub: dict = {"state": "idle", "items": [], "at": 0}
         # автообновление не перебивает перенос папки зеркала
         self.upd.auto_guard = lambda: not (self.eng.move_state and self.eng.move_state.get("state") == "running")
         self.config_path = cfg.get("_path") or cfgmod.default_config_path()
@@ -508,6 +510,55 @@ class App:
                 log.warning("поиск дублей: %s", e)
                 self.dupes_state = {"state": "error", "error": str(e), "params": params}
         threading.Thread(target=job, daemon=True).start()
+
+    def public_refresh(self):
+        """Читает с Диска список опубликованных объектов в фоне (страницами по 200)."""
+        with self._pub_lock:
+            if self.pub.get("state") == "running":
+                return self.public_view()
+            self.pub = {"state": "running", "items": self.pub.get("items", []), "n": 0, "at": self.pub.get("at", 0)}
+
+        def work():
+            items: list = []
+            try:
+                off = 0
+                while off < 50000:
+                    page = self.api.public_list(200, off)
+                    for it in page:
+                        pth = str(it.get("path") or "")
+                        pth = pth[5:] if pth.startswith("disk:") else pth
+                        items.append({"path": pth or "/", "name": it.get("name") or posixpath.basename(pth),
+                                      "type": it.get("type") or "file", "size": it.get("size"),
+                                      "modified": it.get("modified"), "url": it.get("public_url") or ""})
+                    off += len(page)
+                    self.pub["n"] = len(items)
+                    if len(page) < 200:
+                        break
+                items.sort(key=lambda x: x["path"].lower())
+                for it in items:
+                    if it["url"]:
+                        self.db.link_set(it["path"], posixpath.dirname(it["path"]) or "/", it["url"])
+                self.cache.clear()
+                self.pub = {"state": "done", "items": items, "n": len(items), "at": time.time()}
+            except Exception as e:
+                log.warning("публичные ссылки: %s", e)
+                self.pub = {"state": "error", "error": str(e), "items": self.pub.get("items", []), "at": self.pub.get("at", 0)}
+        threading.Thread(target=work, daemon=True, name="public-links").start()
+        return self.public_view()
+
+    def public_view(self):
+        st = dict(self.pub)
+        st.setdefault("items", [])
+        return st
+
+    def public_unlink(self, paths):
+        r = self.unlink(paths)
+        gone = set(r["done"])
+        if gone:
+            st = self.pub
+            if st.get("items"):
+                self.pub = dict(st, items=[x for x in st["items"] if x["path"] not in gone], n=len(st["items"]) - len(gone))
+        return r
 
     def dupes_view(self):
         st = self.dupes_state
@@ -1528,6 +1579,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.empty_view())
                 if u.path == "/api/dupes":
                     return self._send(200, app.dupes_view())
+                if u.path == "/api/public":
+                    return self._send(200, app.public_view())
                 if u.path == "/api/search":
                     return self._send(200, app.search(q.get("q", [""])[0]))
                 if u.path == "/api/fs":
@@ -1650,6 +1703,13 @@ def make_handler(app, user, password):
                     app.empty_scan(bool(body.get("deep")), bool(body.get("excluded")))
                 elif path == "/api/empty/stop":
                     app.empty_stop()
+                elif path == "/api/public/refresh":
+                    return self._send(200, app.public_refresh())
+                elif path == "/api/public/unlink":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.public_unlink(paths[:200]))
                 elif path == "/api/dupes/scan":
                     app.dupes_scan(body.get("min_mb", 1), bool(body.get("same_name")), bool(body.get("only_selected")))
                 elif path == "/api/dupes/delete":

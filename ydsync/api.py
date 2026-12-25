@@ -288,6 +288,12 @@ class Api:
             raise ApiError("Яндекс не вернул публичную ссылку для " + path)
         return url
 
+    def public_list(self, limit: int = 200, offset: int = 0) -> list:
+        """Опубликованные объекты (GET /resources/public): список {path, name, type, size, modified, public_url}."""
+        q = urllib.parse.urlencode({"limit": limit, "offset": offset,
+                                    "fields": "items.path,items.name,items.type,items.size,items.modified,items.public_url"})
+        return self._get_json(self.base + "/resources/public?" + q).get("items") or []
+
     def unpublish(self, path: str):
         """Закрывает доступ по ссылке (unpublish): публичная ссылка перестаёт работать."""
         self._call("PUT", self.base + "/resources/unpublish?" + self._q(path))

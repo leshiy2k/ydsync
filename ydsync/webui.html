@@ -137,7 +137,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
   <div class="act"><a id="actlink" style="cursor:pointer;color:var(--acc)"></a></div>
   <div id="actlist" style="display:none"></div>
 </header>
-<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="dupes">Дубли</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
+<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="dupes">Дубли</button><button data-t="links">Ссылки</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
 <main>
   <div id="banners" style="max-height:35vh;overflow-y:auto"></div>
   <section id="tab-tree">
@@ -201,6 +201,14 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
       <label class="meta" style="flex-basis:100%">Отметить лишние: <select id="dupmode"><option value="old">оставить самый старый</option><option value="new">оставить самый новый</option><option value="short">оставить с самым коротким путём</option><option value="long">оставить с самым длинным путём</option></select></label>
       <button id="dupmark" disabled>Отметить</button><button id="dupclear" disabled>Снять отметки</button><button id="dupdel" class="danger" disabled>Удалить отмеченные</button><span class="meta" id="dupcnt"></span></div>
     <div id="duplist" class="list scroll" style="margin-top:2px"></div></div></section>
+  <section id="tab-links" style="display:none"><div class="pane" style="padding:8px 0">
+    <p class="meta" style="white-space:normal">Файлы и папки, к которым открыт доступ по публичной ссылке. Ссылку можно скопировать или закрыть: после этого она перестаёт работать у всех, кому её отправили.</p>
+    <div class="xtool">
+      <label class="meta"><input type="checkbox" id="pubmaster"> все</label>
+      <input type="search" id="pubq" placeholder="Поиск по имени и пути" style="width:240px">
+      <button id="pubcopy" disabled>Скопировать ссылку</button><button id="pubdel" class="danger" disabled>Закрыть доступ по ссылке</button>
+      <button id="pubref">Обновить</button><span class="meta" id="pubmsg"></span></div>
+    <div id="publist" class="list scroll" style="margin-top:2px"></div></div></section>
   <section id="tab-trash" style="display:none"><div class="pane" style="padding:8px 0">
     <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
     <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span><label class="meta" style="display:flex;gap:8px;align-items:center;flex-basis:100%" title="Клик: все → никто → прежний выбор («–») → все. Отмечаются загруженные строки; подгруженные при прокрутке тоже, пока «Отметить все» включено"><input type="checkbox" id="trall"><b>Отметить все</b> <span id="trcnt"></span></label></div>
@@ -1562,6 +1570,8 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("cl
   $("tab-set").style.display = tab === "set" ? "" : "none";
   $("tab-empty").style.display = tab === "empty" ? "" : "none";
   $("tab-dupes").style.display = tab === "dupes" ? "" : "none";
+  $("tab-links").style.display = tab === "links" ? "" : "none";
+  if (tab === "links") loadPublic();
   $("tab-trash").style.display = tab === "trash" ? "" : "none";
   $("tab-arch").style.display = tab === "arch" ? "" : "none";
   if (tab === "arch") loadArchive();
@@ -1742,6 +1752,75 @@ $("dupdel").addEventListener("click", async () => {
   dupMarks = new Set();
   await loadDupes();
   $("dupmsg").textContent = "Удалено: " + ok + (bad.length ? ", не удалось: " + bad.length + ". " + bad.slice(0, 3).join("; ") + (bad.length > 3 ? "…" : "") : "");
+});
+// ---- Публичные ссылки ----
+let pubTimer = null, pubItems = [], pubMarks = new Set();
+function pubFiltered() {
+  const q = $("pubq").value.trim().toLowerCase();
+  return q ? pubItems.filter(x => x.path.toLowerCase().includes(q)) : pubItems;
+}
+function pubCounts() {
+  const n = pubMarks.size, vis = pubFiltered();
+  $("pubcopy").disabled = n === 0; $("pubdel").disabled = n === 0;
+  const m = $("pubmaster"), k = vis.filter(x => pubMarks.has(x.path)).length;
+  m.checked = vis.length > 0 && k === vis.length; m.indeterminate = k > 0 && k < vis.length;
+}
+function pubRender() {
+  const box = $("publist"), keep = box.scrollTop, vis = pubFiltered();
+  box.innerHTML = "";
+  if (!vis.length) box.append(h("div", {class: "empty", text: pubItems.length ? "Ничего не найдено" : "Публичных ссылок нет"}));
+  for (const it of vis.slice(0, 1000)) {
+    const cb = h("input", {type: "checkbox"}); cb.checked = pubMarks.has(it.path);
+    cb.addEventListener("change", () => { cb.checked ? pubMarks.add(it.path) : pubMarks.delete(it.path); pubCounts(); });
+    const dir = it.type === "dir";
+    const link = h("a", {text: it.path, style: "cursor:pointer;word-break:break-all", title: "Показать в дереве",
+      on: {click: e => { e.preventDefault(); document.querySelector('nav.tabs button[data-t="tree"]').click(); go(dir ? it.path : parentOf(it.path)); }}});
+    box.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:4px 12px;align-items:center"}, cb,
+      h("span", {text: dir ? "📁" : "📄"}), link,
+      h("span", {class: "meta", style: "margin-left:auto;white-space:nowrap", text: (it.size != null && !dir ? fmt(it.size) + " · " : "") + (it.modified ? fmtDate(it.modified) : "")}),
+      h("button", {text: "Копировать", title: it.url, on: {click: async e => { e.preventDefault(); await pubCopy([it]); }}})));
+  }
+  if (vis.length > 1000) box.append(h("div", {class: "meta", style: "padding:10px 12px", text: "Показаны первые 1000. Уточните поиск."}));
+  box.scrollTop = keep;
+  pubCounts();
+}
+async function pubCopy(items) {
+  const urls = items.map(x => x.url).filter(Boolean);
+  if (!urls.length) { toast("У выбранного нет ссылки: обновите список"); return; }
+  const t = urls.join("\n");
+  if (await copyText(t)) toast(urls.length > 1 ? "Скопировано ссылок: " + urls.length : "Ссылка скопирована: " + urls[0]); else prompt("Ссылка (скопируйте вручную, Ctrl+C):", t);
+}
+async function loadPublic(refresh) {
+  const j = refresh ? await api("/api/public/refresh", {}) : await api("/api/public");
+  clearTimeout(pubTimer);
+  pubItems = j.items || [];
+  const alive = new Set(pubItems.map(x => x.path));
+  pubMarks = new Set([...pubMarks].filter(x => alive.has(x)));
+  $("pubref").disabled = j.state === "running";
+  if (j.state === "idle") { return loadPublic(true); }
+  if (j.state === "running") {
+    $("pubmsg").textContent = "Читаю список с Диска" + (j.n ? ": " + j.n.toLocaleString("ru-RU") : "") + "…";
+    pubTimer = setTimeout(() => { if (tab === "links") loadPublic(); }, 800);
+  } else if (j.state === "error") $("pubmsg").textContent = "Ошибка: " + j.error;
+  else $("pubmsg").textContent = "Опубликовано объектов: " + pubItems.length.toLocaleString("ru-RU");
+  pubRender();
+}
+$("pubref").addEventListener("click", () => loadPublic(true));
+$("pubq").addEventListener("input", pubRender);
+$("pubmaster").addEventListener("change", e => {
+  for (const x of pubFiltered()) e.target.checked ? pubMarks.add(x.path) : pubMarks.delete(x.path);
+  pubRender();
+});
+$("pubcopy").addEventListener("click", () => pubCopy(pubItems.filter(x => pubMarks.has(x.path))));
+$("pubdel").addEventListener("click", async () => {
+  const es = pubItems.filter(x => pubMarks.has(x.path));
+  if (!es.length || !confirm("Закрыть доступ по ссылке у объектов: " + es.length + "?\nУ тех, кому ссылку уже отправили, она перестанет открываться.")) return;
+  try {
+    const r = await api("/api/public/unlink", {paths: es.map(x => x.path)});
+    pubMarks = new Set();
+    toast(r.errors.length ? "Не удалось: " + r.errors.slice(0, 3).join("; ") : "Закрыт доступ по ссылке: " + r.done.length);
+  } catch (x) { alert("Не удалось: " + x.message); }
+  loadPublic();
 });
 // шапка, вкладки и панель кнопок остаются на месте при прокрутке списка: считаем высоты для sticky
 (function () {                                           // ширина полосы прокрутки: шапка колонок сдвигается на неё, чтобы колонки совпадали со строками
