@@ -125,7 +125,7 @@ class App:
         """Элементы папки: из индекса, если папку уже обошёл демон, иначе из облака (с кэшем)."""
         if path in self.eng.scanned:
             items = [{"name": posixpath.basename(r["path"]), "type": r["type"], "md5": r["md5"],
-                      "size": r["size"], "modified": r["modified"]} for r in self.db.children(path)]
+                      "size": r["size"], "modified": r["modified"]} for r in self.db.children(path, fresh=True)]
             return items, "index"
         now = time.time()
         c = self.cache.get(path)

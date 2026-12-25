@@ -138,7 +138,7 @@ class Uploader:
         p = k
         for comp in rel.split(os.sep):
             cname = comp
-            for n in self.eng.db.children(p):
+            for n in self.eng.db.children(p, fresh=True):
                 nm = posixpath.basename(n["path"])
                 if self.eng.rev_key(self.eng.local_comp(n["path"])) == self.eng.rev_key(comp):
                     cname = nm
@@ -284,7 +284,7 @@ class Uploader:
                 return
             if eng.interrupt.is_set():
                 raise ScanAborted()
-            names = {posixpath.basename(n["path"]) for n in eng.db.children(d)}
+            names = {posixpath.basename(n["path"]) for n in eng.db.children(d, fresh=True)}
             rev = eng.cloud_rev(d, names)
             try:
                 entries = list(os.scandir(lp))
@@ -416,7 +416,7 @@ class Uploader:
     def _walk_dir(self, rp, lp, rows, noup, new, mod, seen, deep, done):
         eng = self.eng
         names = {}
-        for n in eng.db.children(rp):
+        for n in eng.db.children(rp, fresh=True):
             names[posixpath.basename(n["path"])] = n
         # локальное имя -> облачное (сокращённые длинные имена, суффиксы коллизий регистра, имена Windows)
         rev = eng.cloud_rev(rp, names)
@@ -450,7 +450,7 @@ class Uploader:
         lp = eng.local_path(d) if d != "/" else eng.root
         if not os.path.isdir(lp):
             return
-        names = {posixpath.basename(n["path"]) for n in eng.db.children(d)}
+        names = {posixpath.basename(n["path"]) for n in eng.db.children(d, fresh=True)}
         rev = eng.cloud_rev(d, names)
         try:
             entries = list(os.scandir(lp))

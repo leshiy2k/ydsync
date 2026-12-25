@@ -72,6 +72,15 @@ class TestWeb(Base):
         self.post("/api/select", {"path": "/a", "selected": False})
         self.assertEqual(self.sel.rules, [])
 
+    def test_listing_of_just_scanned_dir_sees_buffered_rows(self):
+        """Папка уже в scanned, а её дети ещё в буфере БД (обход не успел сбросить): список не должен быть пустым."""
+        db = self.eng.db
+        db.put_nodes([("/zz/x.txt", "/zz", "file", "m", 1, "t")])      # в буфере, на диск не сброшено
+        db.mark_scanned("/zz")
+        self.eng.scanned.add("/zz")
+        self.assertTrue(db._nodes)
+        self.assertEqual(set(self.names("/zz")), {"x.txt"})
+
     def test_unselect_frees_local_immediately(self):
         """«Оставить только в облаке»: файлы убираются сразу, не дожидаясь конца цикла."""
         import os, time

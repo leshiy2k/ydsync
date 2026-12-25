@@ -274,10 +274,12 @@ class DB:
             time.sleep(pause)
 
     # ---------- узлы удалённого дерева ----------
-    def children(self, parent: str) -> list[sqlite3.Row]:
-        # без сброса буфера: во время обхода папка читается раньше, чем пишутся её дети.
+    def children(self, parent: str, fresh: bool = False) -> list[sqlite3.Row]:
+        # По умолчанию без сброса буфера: во время обхода папка читается раньше, чем пишутся её дети.
+        # Всем остальным (веб-список, выгрузчик) нужен fresh=True: иначе только что обойдённая папка, уже попавшая
+        # в scanned, но ещё не записанная из буфера, выглядит пустой.
         # На своём соединении потока, без общей блокировки: у большой папки запрос идёт секунды и не должен держать остальных
-        return self.qr("SELECT path,type,md5,size,modified FROM nodes WHERE parent=?", (parent,), fresh=False)
+        return self.qr("SELECT path,type,md5,size,modified FROM nodes WHERE parent=?", (parent,), fresh=fresh)
 
     def put_nodes(self, rows: list) -> None:
         if not rows:
