@@ -374,6 +374,10 @@ class RunMixin(_Base):
                 self.clean_archive()
             except Exception:
                 log.exception("очистка архива")
+            try:
+                self.clean_conflict_copies()
+            except Exception:
+                log.exception("очистка копий «облако до замены»")
             if time.time() - self._ev_pruned > 86400:
                 self._ev_pruned = time.time()
                 try:

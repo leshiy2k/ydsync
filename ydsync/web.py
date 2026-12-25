@@ -862,7 +862,7 @@ class App:
         ("Выбор папок и удаления", ("selection_compact", "on_unselect", "on_remote_delete", "max_delete")),
         ("Архив удалённого", ("archive_scan", "archive_hash_mbps", "archive_warn_files", "archive_keep_days")),
         ("Файлы, уже лежащие на устройстве", ("adopt_fast", "adopt_local", "adopt_local_hours", "adopt_hash_mbps")),
-        ("Выгрузка на Диск", ("upload_enabled", "upload_instant", "upload_empty_dirs", "conflict_rule", "upload_resume", "max_upload",
+        ("Выгрузка на Диск", ("upload_enabled", "upload_instant", "upload_empty_dirs", "conflict_rule", "cloud_copies_keep_days", "upload_resume", "max_upload",
                               "max_upload_delete", "trash_poll_minutes")),
         ("Вход в Яндекс", ("oauth_use_secret",)),
         ("Обновление", ("update_check", "update_check_minutes", "update_auto")),

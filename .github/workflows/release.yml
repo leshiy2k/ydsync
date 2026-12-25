@@ -114,6 +114,7 @@ jobs:
           name: ydsync-windows
           path: release-files
       - uses: actions/download-artifact@v4
+        continue-on-error: true            # macOS необязателен: нет .dmg, релиз всё равно выходит
         with:
           name: ydsync-macos
           path: release-files

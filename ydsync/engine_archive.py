@@ -2,6 +2,7 @@
 import datetime
 import os
 import posixpath
+import re
 import shutil
 import time
 
@@ -12,6 +13,10 @@ if TYPE_CHECKING:
     from .engine_host import Host as _Base
 else:
     _Base = object
+
+
+COPY_RE = re.compile(r"^(?P<stem>.*) \(облако до замены (?P<d>\d{4}-\d{2}-\d{2})(?: \d+)?\)(?P<ext>\.[^.]*)?$")
+COPIES_PER_PASS = 100
 
 
 class ArchiveMixin(_Base):
@@ -166,6 +171,49 @@ class ArchiveMixin(_Base):
             _ar.mark_dirty(self, self.archive_root)
         self._arch_idx = None
         return n
+
+    def clean_conflict_copies(self, force=False):
+        """Раз в сутки убирает в корзину Диска копии «имя (облако до замены ДАТА).расш», которые мы сами оставили при замене облачной
+        версии, когда они старше cloud_copies_keep_days. Копию не трогаем, если исходного файла в облаке нет (она может быть единственной).
+        Возвращает число убранных копий."""
+        days = int(self.cfg.get("cloud_copies_keep_days") or 0)
+        if self.dry or days <= 0 or self.halted or self.fatal:
+            return 0
+        now = time.time()
+        if not force and now - float(self.db.meta_get("copies_cleaned", "0") or 0) < 20 * 3600:
+            return 0
+        self.db.meta_set("copies_cleaned", now)
+        limit = datetime.date.today() - datetime.timedelta(days=days)
+        old = []
+        for r in self.db.q("SELECT path FROM nodes WHERE type='file' AND path LIKE '% (облако до замены %'"):
+            m = COPY_RE.match(posixpath.basename(r["path"]))
+            if not m:
+                continue
+            try:
+                when = datetime.date.fromisoformat(m.group("d"))
+            except ValueError:
+                continue
+            if when > limit:
+                continue
+            orig = posixpath.join(posixpath.dirname(r["path"]), m.group("stem") + (m.group("ext") or ""))
+            old.append((r["path"], orig))
+        if not old:
+            return 0
+        from . import remove as _remove
+        done = []
+        for cp, orig in sorted(old)[:COPIES_PER_PASS]:
+            try:
+                if self.api.meta(orig) is None:              # исходного файла в облаке нет: копия может быть единственной
+                    continue
+                res = _remove.remove(self, [cp])
+            except Exception as e:
+                log.warning("копии «облако до замены»: %s: %s", cp, e)
+                continue
+            if res and res[0]["ok"]:
+                done.append(cp)
+        if done:
+            log.info("убрано копий «облако до замены» старше %d дн.: %d", days, len(done))
+        return len(done)
 
     def prune_archive(self, d):
         while d.startswith(self.archive_root + os.sep):

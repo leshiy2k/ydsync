@@ -1337,6 +1337,35 @@ class TestTimeoutAfterFullSend(Up):
         self.assertIsNotNone(self.eng.db.local_get("/a/slow.bin"))
 
 
+class TestCloudCopies(Up):
+    def _setup(self):
+        today = time.strftime("%Y-%m-%d")
+        self.fake.put("/a/y (облако до замены 2026-01-01).txt", b"old1")
+        self.fake.put("/a/y (облако до замены 2026-01-01 2).txt", b"old2")
+        self.fake.put("/a/y (облако до замены %s).txt" % today, b"fresh")
+        self.fake.put("/a/q (облако до замены 2026-01-01).txt", b"orphan")      # исходного q.txt нет
+        self.fake.put("/a/z (конфликт NAS 2026-01-01).txt", b"mine")           # чужие копии не трогаем
+        self.cycle()
+
+    def test_old_copies_go_to_trash_fresh_and_orphans_stay(self):
+        self._setup()
+        n = self.eng.clean_conflict_copies(force=True)
+        self.assertEqual(n, 2)
+        gone = sorted(p for p, _ in self.fake.trashed)
+        self.assertEqual(gone, ["/a/y (облако до замены 2026-01-01 2).txt", "/a/y (облако до замены 2026-01-01).txt"])
+
+    def test_zero_days_keeps_everything(self):
+        self.cfg["cloud_copies_keep_days"] = 0
+        self._setup()
+        self.assertEqual(self.eng.clean_conflict_copies(force=True), 0)
+        self.assertEqual(self.fake.trashed, [])
+
+    def test_runs_once_a_day(self):
+        self._setup()
+        self.assertEqual(self.eng.clean_conflict_copies(), 2)
+        self.assertEqual(self.eng.clean_conflict_copies(), 0)
+
+
 class TestRestoreFromArchive(Up):
     def _count_fetch(self):
         calls = []
