@@ -1579,6 +1579,31 @@ class TestFsNames(Up):
         self.cycle()
         self.assertEqual(self.fake.uploads, [])
 
+    def test_colon_becomes_dash_and_old_names_are_kept(self):
+        eng, m = self.eng, self.cfg["mirror_root"]
+        rows = [("/a/dir:1", "/a", "dir", None, None, None), ("/a/dir:1/f:2.txt", "/a/dir:1", "file", "m", 1, "2026-01-01T00:00:00+00:00"),
+                ("/a/old:3.txt", "/a", "file", "m", 1, "2026-01-01T00:00:00+00:00"), ("/a/new:4.txt", "/a", "file", "m", 1, "2026-01-01T00:00:00+00:00")]
+        self.db.put_nodes(rows)
+        self.db.flush()
+        os.makedirs(os.path.join(m, "a", "dir_1"), exist_ok=True)                      # уже скачано по прежнему правилу
+        open(os.path.join(m, "a", "dir_1", "f_2.txt"), "wb").write(b"1")
+        open(os.path.join(m, "a", "old_3.txt"), "wb").write(b"1")
+        self.db.meta_set("colon_names", "0")
+        eng.fs_win = True
+        eng.migrate_colon_names()
+        self.assertEqual(eng.fsn["/a/dir:1"], "dir_1")
+        self.assertEqual(eng.fsn["/a/dir:1/f:2.txt"], "f_2.txt")
+        self.assertEqual(eng.fsn["/a/old:3.txt"], "old_3.txt")
+        self.assertNotIn("/a/new:4.txt", eng.fsn)                                       # на диске его нет: имя по новому правилу
+        self.assertTrue(eng.local_path("/a/dir:1/f:2.txt").endswith(os.path.join("dir_1", "f_2.txt")))
+        self.assertTrue(os.path.exists(eng.local_path("/a/dir:1/f:2.txt")))
+        self.assertTrue(eng.local_path("/a/new:4.txt").endswith("new-4.txt"))
+        self.assertEqual(self.db.fsnames_all()["/a/old:3.txt"], "old_3.txt")            # закреплено в базе, переживёт перезапуск
+        self.assertEqual(self.db.meta_get("colon_names"), "1")
+        eng.fsn.clear()
+        eng.migrate_colon_names()                                                       # второй раз ничего не делает
+        self.assertEqual(eng.fsn, {})
+
     def test_collision_in_directory_names(self):
         self.fake.put("/a/Dir/f1.txt", b"1")
         self.fake.put("/a/dir/f2.txt", b"2")
@@ -1591,7 +1616,9 @@ class TestFsNames(Up):
 class TestNamesUnit(unittest.TestCase):
     def test_sanitize_and_assign(self):
         from ydsync import names
-        self.assertEqual(names.sanitize_win('a<b>c:d"e|f?g*h'), "a_b_c_d_e_f_g_h")
+        self.assertEqual(names.sanitize_win('a<b>c:d"e|f?g*h'), "a_b_c-d_e_f_g_h")
+        self.assertEqual(names.sanitize_win("12:30.txt"), "12-30.txt")
+        self.assertEqual(names.sanitize_win("12:30.txt", colon="_"), "12_30.txt")       # прежнее правило, для миграции
         self.assertEqual(names.sanitize_win("NUL"), "_NUL")
         self.assertEqual(names.sanitize_win("com1.txt"), "_com1.txt")
         self.assertEqual(names.sanitize_win("x. "), "x__")

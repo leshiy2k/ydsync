@@ -51,6 +51,10 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.fsn_by_parent = {}
         for _p, _n in self.fsn.items():
             self.fsn_by_parent.setdefault(posixpath.dirname(_p) or "/", {})[posixpath.basename(_p)] = _n
+        try:
+            self.migrate_colon_names()
+        except Exception:
+            log.exception("перенос имён с двоеточием")
         self.scanned = db.scanned_set()
         self.walk_done = None
         self.rule_paths = set()         # пути из правил и закреплений текущего цикла
@@ -248,6 +252,41 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         """Имя на устройстве по правилу без состояния: сокращение длинного (и запрещённых имён Windows)."""
         n = fs_name(name)
         return _names.sanitize_win(n) if self.fs_win else n
+
+    def migrate_colon_names(self):
+        """Один раз: в Windows двоеточие в имени теперь заменяется на «-» (раньше на «_»). Файлы и папки, которые уже лежат
+        на диске под старым именем, закрепляются в таблице имён как есть, чтобы не стать «чужими» (скачивание заново под
+        новым именем и выгрузка старого в облако). Новые имена получают «-». Если зеркала нет (диск не подключён),
+        перенос откладывается до следующего запуска."""
+        if not self.fs_win or self.db.meta_get("colon_names") == "1":
+            return
+        if not os.path.isdir(self.root):
+            return
+        pref = set()
+        for r in self.db.q("SELECT path FROM nodes WHERE instr(path, ':')>0", fresh=False):
+            acc = ""
+            for c in r["path"].split("/")[1:]:
+                acc += "/" + c
+                if ":" in c:
+                    pref.add(acc)
+        new = {}
+        for pth in sorted(pref, key=lambda x: (x.count("/"), x)):
+            if pth in self.fsn:
+                continue
+            ldir, acc = self.root, ""
+            for c in posixpath.dirname(pth).split("/")[1:]:
+                acc += "/" + c
+                ldir = os.path.join(ldir, self.local_comp(acc))
+            old = _names.sanitize_win(fs_name(posixpath.basename(pth)), colon="_")
+            if old != self.plain_comp(posixpath.basename(pth)) and os.path.lexists(os.path.join(ldir, old)):
+                new[pth] = old
+                self.fsn[pth] = old                 # дальше идём по закреплённому имени: вложенное лежит внутри него
+        if new:
+            self.db.fsnames_put(new)
+            for pth, local in new.items():
+                self.fsn_by_parent.setdefault(posixpath.dirname(pth) or "/", {})[posixpath.basename(pth)] = local
+            log.info("имена с двоеточием: %d уже лежат на диске с «_», оставлены как есть (новые получают «-»)", len(new))
+        self.db.meta_set("colon_names", "1")
 
     def local_comp(self, cloud_path):
         """Последний компонент облачного пути на устройстве (с учётом таблицы коллизий регистра)."""

@@ -14,9 +14,11 @@ _BAD = '<>:"/\\|?*'
 _RESERVED = {"CON", "PRN", "AUX", "NUL"} | {"COM%d" % i for i in range(1, 10)} | {"LPT%d" % i for i in range(1, 10)}
 
 
-def sanitize_win(name):
-    """Имя, допустимое в Windows: запрещённые символы, управляющие символы, точка или пробел в конце, зарезервированные имена."""
-    out = "".join("_" if (c in _BAD or ord(c) < 32) else c for c in name)
+def sanitize_win(name, colon="-"):
+    """Имя, допустимое в Windows: запрещённые символы, управляющие символы, точка или пробел в конце, зарезервированные имена.
+    Двоеточие заменяется на «-» (как в родном клиенте), остальные запрещённые символы на «_».
+    До 0.34 двоеточие тоже заменялось на «_» (colon="_"): такие имена уже лежат на дисках, см. Engine.migrate_colon_names."""
+    out = "".join(colon if c == ":" else ("_" if (c in _BAD or ord(c) < 32) else c) for c in name)
     body = out.rstrip(" .")
     out = body + "_" * (len(out) - len(body))
     stem = out.split(".", 1)[0].rstrip(" ")
