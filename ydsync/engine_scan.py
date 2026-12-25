@@ -116,7 +116,7 @@ class ScanMixin:
         if gone:
             changed = True
             self.remote_removed_many(gone)
-        self.assign_names(path, [(r[0].rsplit("/", 1)[-1], r[2]) for r in rows])
+        self.assign_names(path, [(r[0].rsplit("/", 1)[-1], r[2], r[3]) for r in rows])
         self.db.put_nodes(rows)
         self.db.links_set(path, {posixpath.join(path, it["name"]): it["public_url"]
                                  for it in items if it.get("public_url") and "/" not in it["name"]})

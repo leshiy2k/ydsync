@@ -60,15 +60,39 @@ def _unique(local, is_dir, used, ci):
 
 def assign(items, current, plain, ci):
     """Имена на устройстве для детей одной папки.
-    items: [(облачное имя, 'file'|'dir')]; current: {облачное имя: уже назначенное}; plain(имя) -> имя по правилу без состояния.
-    Возвращает {облачное имя: имя на устройстве}. Уже назначенное сохраняется, новые коллизии получают « (N)»."""
+    items: [(облачное имя, 'file'|'dir'[, md5])]; current: {облачное имя: уже назначенное}; plain(имя) -> имя по правилу без состояния.
+    Возвращает {облачное имя: имя на устройстве}. Уже назначенное сохраняется, новые коллизии получают « (N)».
+    Исключение: два файла, различающиеся только регистром и имеющие одинаковый md5, считаются одним файлом
+    (получают одно и то же имя на устройстве, без суффикса); если содержимое разошлось, второй получает суффикс."""
+    def k(x):
+        return fold(x) if ci else x
+    info = {it[0]: (it[1], it[2] if len(it) > 2 else None) for it in items}
+    plain_keys: dict = {}
+    for n in info:
+        plain_keys.setdefault(k(plain(n)), []).append(n)
     used, out = {}, {}
-    for name, t in sorted(items, key=lambda x: (x[0] not in current, x[0])):
+    # владельцы имён: сначала уже назначенные (не «близнецы»), затем те, у кого есть только имя по правилу
+    for name in sorted(info):
+        loc = current.get(name)
+        if loc and (loc == plain(name) or not [o for o in plain_keys.get(k(loc), []) if o != name]):
+            used.setdefault(k(loc), name)
+    for name in sorted(info):
+        if not current.get(name):
+            used.setdefault(k(plain(name)), name)
+
+    def twin(a, b):
+        (ta, ma), (tb, mb) = info[a], info[b]
+        return ci and ta == tb == "file" and ma is not None and ma == mb
+    for name in sorted(info, key=lambda n: (n not in current, n)):
         local = current.get(name) or plain(name)
-        key = fold(local) if ci else local
-        if key in used and used[key] != name:
-            local = _unique(local, t == "dir", used, ci)
-            key = fold(local) if ci else local
-        used[key] = name
+        owner = used.get(k(local))
+        if owner is None:
+            used[k(local)] = name
+        elif owner != name:
+            if twin(name, owner):
+                local = current.get(owner) or plain(owner)       # тот же файл: то же имя на устройстве
+            else:
+                local = _unique(local, info[name][0] == "dir", used, ci)
+                used[k(local)] = name
         out[name] = local
     return out

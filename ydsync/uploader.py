@@ -299,6 +299,8 @@ class Uploader:
                 except OSError:
                     continue
                 cname = rev.get(eng.rev_key(e.name), e.name)
+                if cname != e.name and e.name in names:
+                    cname = e.name                                 # точное имя есть в облаке (близнец по регистру): правка идёт в него
                 p = posixpath.join(d, cname)
                 if eng.sel.excluded(p):
                     continue
@@ -430,6 +432,8 @@ class Uploader:
             if skip_name(e.name):
                 continue
             cname = rev.get(eng.rev_key(e.name), e.name)
+            if cname != e.name and e.name in names:
+                cname = e.name                                 # точное имя есть в облаке (близнец по регистру): правка идёт в него
             p = posixpath.join(rp, cname)
             try:
                 if e.is_dir(follow_symlinks=False):
@@ -460,6 +464,8 @@ class Uploader:
             if skip_name(e.name):
                 continue
             cname = rev.get(eng.rev_key(e.name), e.name)
+            if cname != e.name and e.name in names:
+                cname = e.name                                 # точное имя есть в облаке (близнец по регистру): правка идёт в него
             p = posixpath.join(d, cname)
             if eng.wanted(p) or eng.maybe_below(p) or eng.sel.excluded(p):
                 continue                                   # уже выбранное (обходится отдельно) или исключённое

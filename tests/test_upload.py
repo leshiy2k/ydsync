@@ -1604,6 +1604,64 @@ class TestFsNames(Up):
         eng.migrate_colon_names()                                                       # второй раз ничего не делает
         self.assertEqual(eng.fsn, {})
 
+    def test_case_twins_with_same_hash_are_one_file(self):
+        """Имена различаются только регистром, но содержимое одно: это один файл, без суффикса, в облаке оба имени остаются."""
+        self.fake.put("/a/photo.jpg", b"same")
+        self.fake.put("/a/PHOTO.JPG", b"same")
+        self.cycle()
+        names = [n for n in os.listdir(self.lp("/a")) if n.lower() == "photo.jpg"]
+        self.assertEqual(len(names), 1, names)
+        self.assertEqual(self.eng.local_path("/a/photo.jpg"), self.eng.local_path("/a/PHOTO.JPG"))
+        self.cycle()
+        self.assertEqual(self.fake.uploads, [])
+        self.assertEqual(self.fake.files["/a/photo.jpg"], b"same")      # оба имени в облаке на месте
+        self.assertEqual(self.fake.files["/a/PHOTO.JPG"], b"same")
+        self.assertEqual(len([n for n in os.listdir(self.lp("/a")) if n.lower() == "photo.jpg"]), 1)
+
+    def test_case_twin_deleted_in_cloud_keeps_the_other(self):
+        self.fake.put("/a/photo.jpg", b"same")
+        self.fake.put("/a/PHOTO.JPG", b"same")
+        self.cycle()
+        self.fake.delete("/a/PHOTO.JPG")
+        self.cycle()
+        self.cycle()
+        left = [n for n in os.listdir(self.lp("/a")) if n.lower() == "photo.jpg"]
+        self.assertEqual(len(left), 1)
+        self.assertEqual(open(os.path.join(self.lp("/a"), left[0]), "rb").read(), b"same")
+        self.assertEqual(self.fake.files["/a/photo.jpg"], b"same")
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_case_twins_diverge_get_suffix(self):
+        """Содержимое разошлось: настоящий конфликт, второе имя получает суффикс."""
+        self.fake.put("/a/photo.jpg", b"same")
+        self.fake.put("/a/PHOTO.JPG", b"same")
+        self.cycle()
+        self.fake.put("/a/PHOTO.JPG", b"different")
+        self.cycle()
+        a = self.eng.local_path("/a/photo.jpg")
+        b = self.eng.local_path("/a/PHOTO.JPG")
+        self.assertNotEqual(a, b)
+        self.assertEqual(open(a, "rb").read(), b"same")
+        self.assertEqual(open(b, "rb").read(), b"different")
+        self.assertEqual(len([n for n in os.listdir(self.lp("/a")) if n.lower().startswith("photo")]), 2)
+
+    def test_names_rotation_uploads_by_name_without_suffixes(self):
+        """Массовое переименование по кругу a->b, b->c, c->a: это изменённое содержимое трёх файлов."""
+        for n, d in (("a.jpg", b"A"), ("b.jpg", b"B"), ("c.jpg", b"C")):
+            self.fake.put("/a/" + n, d)
+        self.cycle()
+        base = self.lp("/a")
+        os.rename(os.path.join(base, "a.jpg"), os.path.join(base, "t.tmp"))
+        os.rename(os.path.join(base, "c.jpg"), os.path.join(base, "a.jpg"))
+        os.rename(os.path.join(base, "b.jpg"), os.path.join(base, "c.jpg"))
+        os.rename(os.path.join(base, "t.tmp"), os.path.join(base, "b.jpg"))
+        for n in ("a.jpg", "b.jpg", "c.jpg"):
+            os.utime(os.path.join(base, n), (time.time() + 5, time.time() + 5))
+        self.cycle()
+        self.assertEqual((self.fake.files["/a/a.jpg"], self.fake.files["/a/b.jpg"], self.fake.files["/a/c.jpg"]), (b"C", b"A", b"B"))
+        self.assertEqual(sorted(n for n in os.listdir(base) if n.endswith(".jpg")), ["a.jpg", "b.jpg", "c.jpg"])
+        self.assertFalse([n for n in self.fake.files if "(" in n])
+
     def test_collision_in_directory_names(self):
         self.fake.put("/a/Dir/f1.txt", b"1")
         self.fake.put("/a/dir/f2.txt", b"2")
