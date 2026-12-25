@@ -39,11 +39,14 @@ def case_insensitive(root):
     p = os.path.join(root, ".ydsync-case-probe")
     q = os.path.join(root, ".YDSYNC-CASE-PROBE")
     try:
-        open(p, "w").close()
         try:
+            open(p, "w").close()
             return os.path.exists(q)
         finally:
-            os.remove(p)
+            try:
+                os.remove(p)
+            except OSError:
+                pass
     except OSError:
         return False
 

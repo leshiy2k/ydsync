@@ -2336,3 +2336,32 @@ class TestNewDirBeforeFirstWalk(Up):
         self.assertEqual(sorted(p for p in self.fake.files if p.startswith("/zz/")), ["/zz/f%d.txt" % i for i in range(4)])
         self.assertFalse(self.eng.up.ok_big_upload)        # разрешение разовое
         self.assertEqual(self.eng.up.blocked_upload, 0)
+
+
+class TestProbeFiles(Up):
+    def test_orphan_probes_are_never_uploaded_and_get_cleaned(self):
+        from ydsync.uploader import skip_name
+        for n in (".ydsync-case-probe", ".YDSYNC-CASE-PROBE", ".ydsync-write-test.1.2", ".ydsync-mnt-test", ".ydsync-tmp"):
+            self.assertTrue(skip_name(n), n)
+        self.assertFalse(skip_name("ydsync-notes.txt"))
+        old = time.time() - 3600
+        fresh = os.path.join(self.eng.root, ".ydsync-case-probe")
+        stale = os.path.join(self.eng.root, ".ydsync-write-test.9.9")
+        other = os.path.join(self.eng.root, "keep.txt")
+        for p in (fresh, stale, other):
+            open(p, "w").close()
+        os.utime(stale, (old, old))
+        os.utime(other, (old, old))
+        self.assertEqual(self.eng.clean_probes(), 1)
+        self.assertTrue(os.path.exists(fresh))                 # свежий мог создать параллельная проверка
+        self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.exists(other))                 # чужие файлы не трогаем
+        self.cycle()
+        self.assertFalse([u for u in self.fake.uploads if ".ydsync-" in str(u)])
+
+    def test_case_probe_leaves_nothing_behind(self):
+        from ydsync import names
+        d = os.path.join(self.tmp, "probe")
+        os.makedirs(d)
+        names.case_insensitive(d)
+        self.assertEqual(os.listdir(d), [])

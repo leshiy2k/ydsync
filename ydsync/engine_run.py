@@ -207,6 +207,33 @@ class RunMixin(_Base):
             self.in_cycle = False
             self.phase = "ожидание"
 
+    PROBE_PREFIXES = (".ydsync-case-probe", ".ydsync-write-test", ".ydsync-mnt-test")
+
+    def clean_probes(self, min_age=600):
+        """Забытые пробные файлы (процесс оборвался во время проверки): убираем из корня зеркала, архива, временной папки
+        и папок привязок. Свежие (моложе min_age секунд) не трогаем: их может создавать параллельная проверка."""
+        dirs = [self.root, self.archive_root, self.tmpdir] + list(self.places.values())
+        limit = time.time() - min_age
+        n = 0
+        for d in dirs:
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for name in names:
+                if not name.lower().startswith(self.PROBE_PREFIXES):
+                    continue
+                fp = os.path.join(d, name)
+                try:
+                    if os.path.isfile(fp) and os.path.getmtime(fp) < limit:
+                        os.remove(fp)
+                        n += 1
+                except OSError:
+                    pass
+        if n:
+            log.info("убрано забытых пробных файлов: %d", n)
+        return n
+
     def check_same_mount(self):
         """Архив и зеркало в разных точках монтирования (в Docker — два отдельных -v): rename между ними даёт EXDEV,
         и перенос в архив превращается в копирование с удалением. Проверяем пробным переименованием и предупреждаем."""
@@ -244,6 +271,10 @@ class RunMixin(_Base):
         self.db.start_background()
         from . import archive as _ar
         threading.Thread(target=_ar.worker, args=(self,), daemon=True, name="aidx").start()
+        try:
+            self.clean_probes()
+        except Exception:
+            log.exception("уборка пробных файлов")
         try:
             self.check_same_mount()
         except Exception:

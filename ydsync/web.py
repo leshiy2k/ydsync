@@ -958,9 +958,14 @@ class App:
                 raise ValueError("папка пересекается с привязкой «%s» (%s)" % (k, v))
         probe = os.path.join(d, ".ydsync-write-test.%d.%d" % (os.getpid(), threading.get_ident()))
         try:
-            with open(probe, "w") as f:
-                f.write("x")
-            os.remove(probe)
+            try:
+                with open(probe, "w") as f:
+                    f.write("x")
+            finally:
+                try:
+                    os.remove(probe)
+                except OSError:
+                    pass
         except OSError as e:
             raise ValueError("в папку нельзя писать: %s" % e)
         return d
