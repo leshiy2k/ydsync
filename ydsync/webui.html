@@ -24,9 +24,10 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 button.danger{border-color:#c0392b;color:#c0392b}
 button.halted{background:#c0392b;color:#fff;border-color:#c0392b;font-weight:600}
 .sp{flex:1}
-nav.tabs{flex:none;display:flex;gap:4px;padding:6px 14px 0;z-index:4;background:var(--bg);border-bottom:1px solid var(--line);overflow-x:auto}
-nav.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 10px;color:var(--mut)}
-nav.tabs button.on{color:var(--fg);border-color:var(--acc)}
+nav.tabs{flex:none;display:flex;gap:4px;padding:8px 14px 0;z-index:4;background:var(--card);border-bottom:1px solid var(--line);overflow-x:auto}
+nav.tabs button{font-size:17px;font-weight:700;line-height:1.2;color:var(--fg);padding:9px 18px 8px;margin-bottom:-1px;white-space:nowrap;border:1px solid var(--line);border-top:3px solid var(--line);border-bottom-color:var(--line);border-radius:10px 10px 0 0;background:color-mix(in srgb,var(--line) 60%,var(--card))}
+nav.tabs button:hover{border-top-color:var(--acc);border-color:var(--line);border-top-color:var(--acc)}
+nav.tabs button.on{color:var(--acc);background:var(--bg);border-top-color:var(--acc);border-bottom-color:var(--bg)}
 main{flex:1;min-height:0;width:100%;display:flex;flex-direction:column;padding:8px 14px;max-width:1500px;margin:0 auto}
 #banners{flex:none}
 main>section{flex:1;min-height:0;flex-direction:column;display:flex}
