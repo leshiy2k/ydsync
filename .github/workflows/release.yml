@@ -86,14 +86,43 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
 
-      # Релиз создаём после публикации образа: обновлялка в Docker видит релиз сразу и иначе подтянула бы ещё старый latest
-      - name: GitHub Release с пакетами
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: ydsync-packages
+          path: |
             dist/*.rpm
             dist/*.deb
+
+  # Установщики Windows и macOS собирает отдельный файл; релиз появляется только когда готово всё
+  desktop:
+    uses: ./.github/workflows/build-desktop.yml
+    secrets: inherit
+
+  # Релиз создаётся последним: после Docker-образа, пакетов deb/rpm и установщиков Windows и macOS.
+  # Обновлялки (Docker, Windows, macOS) видят релиз сразу, поэтому до этого момента им нечего ставить.
+  publish:
+    needs: [build, desktop]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ydsync-packages
+          path: release-files
+      - uses: actions/download-artifact@v4
+        with:
+          name: ydsync-windows
+          path: release-files
+      - uses: actions/download-artifact@v4
+        with:
+          name: ydsync-macos
+          path: release-files
+      - name: Файлы релиза
+        run: ls -l release-files
+      - name: GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-files/*
           generate_release_notes: true
 
   pages:
