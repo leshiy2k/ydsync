@@ -130,7 +130,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <button id="halt" class="danger" title="Мгновенно прервать всё: ничего не удаляется, не скачивается и не выгружается, пока не нажмёшь «Продолжить»">⛔ Остановить демон!</button>
     <button id="rescan" title="Полный обход выбранных папок прямо сейчас">Обновить сейчас</button>
   </div>
-  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a> <a class="chip" id="noupink" style="cursor:pointer;color:var(--acc);display:none" title="Файлы, которые не выгружаются в облако"></a></div>
+  <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <span class="chip" id="cloudinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a> <a class="chip" id="noupink" style="cursor:pointer;color:var(--acc);display:none" title="Файлы, которые не выгружаются в облако"></a></div>
   <div id="failpanel" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--bd,#8884);border-radius:6px;padding:6px;margin:4px 0"></div>
   <div class="top" style="margin-top:2px"><span class="chip" id="scaninfo" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span></div>
   <div class="bar"><i id="barfill"></i></div>
@@ -354,6 +354,14 @@ async function refreshStatus() {
     di.append(h("span", {style: low ? "color:var(--bad,#c33);font-weight:600" : "", title: d.path + "\nвсего " + fmt(d.total),
       text: (di.childNodes.length ? " · " + nm + ": " : "Свободно (" + nm + "): ") + fmt(d.free) + " из " + fmt(d.total)}));
   }
+  const ci = $("cloudinfo"), cl = s.cloud;
+  if (cl && cl.total) {
+    const cp = cl.used * 100 / cl.total;
+    ci.textContent = "Яндекс Диск: занято " + fmt(cl.used) + " из " + fmt(cl.total) + " (" + cp.toFixed(0) + "%)";
+    ci.title = "В корзине Диска: " + fmt(cl.trash) + " (входит в занятое место)";
+    ci.style.color = cp >= 97 ? "var(--bad)" : cp >= 90 ? "var(--warn)" : "";
+    ci.style.fontWeight = cp >= 90 ? "600" : "";
+  } else ci.textContent = "";
   const t = s.totals;
   if (t) {
     const pct = t.sel_bytes ? Math.min(100, t.done_bytes * 100 / t.sel_bytes) : 100;

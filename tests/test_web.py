@@ -811,6 +811,20 @@ class TestDiskInfo(TestWeb):
             self.assertLessEqual(it["free"], it["total"])
 
 
+    def test_status_has_cloud_space(self):
+        self.get("/api/status")                              # первый запрос запускает фоновое чтение
+        end = time.time() + 10
+        c = None
+        while time.time() < end and not c:
+            c = self.get("/api/status").get("cloud")
+            time.sleep(0.1)
+        self.assertEqual(c, {"total": 1100000000000, "used": 990000000000, "trash": 5000000000})
+
+    def test_page_shows_cloud_space_line(self):
+        html = urllib.request.urlopen(self.url + "/").read().decode() if hasattr(self, "url") else ""
+        self.assertIn('id="cloudinfo"', html)
+
+
 class TestUpdateApi(TestWeb):
     def test_status_and_endpoint_have_update_state(self):
         st = self.get("/api/status")["update"]

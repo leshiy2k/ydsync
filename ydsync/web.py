@@ -1239,6 +1239,26 @@ class App:
             threading.Thread(target=work, daemon=True).start()
         return self._tot[1]
 
+    def cloud_space(self):
+        """Занято/всего на Яндекс Диске. Обновляется в фоне не чаще раза в 10 минут, чтобы не задерживать ответ о состоянии."""
+        now = time.time()
+        if not getattr(self, "_cs_busy", False) and now - getattr(self, "_cs_at", 0.0) > 600:
+            self._cs_busy = True
+            self._cs_at = now
+
+            def work():
+                try:
+                    d = self.api.disk_space()
+                    self._cs = {"total": int(d.get("total_space") or 0), "used": int(d.get("used_space") or 0),
+                                "trash": int(d.get("trash_size") or 0)}
+                except Exception as e:
+                    log.warning("место на Диске: %s", e)
+                    self._cs_at = now - 540            # повтор через минуту
+                finally:
+                    self._cs_busy = False
+            threading.Thread(target=work, daemon=True, name="cloud-space").start()
+        return getattr(self, "_cs", None)
+
     def _disk_info(self):
         """Свободное место на разделах зеркала и архива (один раздел показывается один раз)."""
         out: list = []
@@ -1334,7 +1354,7 @@ class App:
             "scan_dirs": sorted(eng.scan_cur.values())[:6], "dirs_done": eng.dirs_done,
             "totals": self._live_totals(), "rules": len(self.sel.rules), "pins": len(eng.pins),
             "session_files": eng.files_done, "session_bytes": eng.bytes_done,
-            "disk": self._disk_info(), "update": self.upd.view(),
+            "disk": self._disk_info(), "cloud": self.cloud_space(), "update": self.upd.view(),
             "move": eng.move_state, "places_state": eng.places_state, "no_login": self.api.store.info()["source"] == "none",
         }
 

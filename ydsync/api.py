@@ -220,6 +220,10 @@ class Api:
         d.update({k: v for k, v in kw.items() if v is not None})
         return urllib.parse.urlencode(d)
 
+    def disk_space(self) -> dict:
+        """Место на Диске: total_space, used_space, trash_size (байты); GET /v1/disk."""
+        return self._get_json(self.base + "?fields=total_space,used_space,trash_size", tries=2, timeout=15)
+
     def meta(self, path: str) -> Optional[dict]:
         """Метаданные файла/папки или None, если нет."""
         try:

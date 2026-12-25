@@ -126,7 +126,8 @@ class Fake:
                     self.end_headers()
                     return
                 if u.path == "/v1/disk":
-                    return self._json(200, {"revision": fake.rev, "user": {"login": "tester"}})
+                    return self._json(200, {"revision": fake.rev, "user": {"login": "tester"},
+                                            "total_space": 1100000000000, "used_space": 990000000000, "trash_size": 5000000000})
                 if u.path == "/v1/disk/resources":
                     p = q["path"][5:]
                     p = p if p == "/" else p.rstrip("/")
