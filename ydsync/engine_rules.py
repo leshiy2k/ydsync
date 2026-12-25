@@ -5,9 +5,15 @@ import time
 from .api import ApiError
 from .db import sub_range
 from .enghelp import log
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class RulesMixin:
+class RulesMixin(_Base):
     def drop_rules(self, dead):
         for d in dead:
             self.sel.forget_subtree(d)
@@ -25,7 +31,7 @@ class RulesMixin:
             return
         try:
             rp = {r for r, inc in self.sel.rules} | set(self.pins)
-            dead = []
+            dead: list = []
             for p in paths:
                 if p == "/" or not any(r == p or r.startswith(p + "/") for r in rp):
                     continue
@@ -47,7 +53,7 @@ class RulesMixin:
         ничего не меняет."""
         paths = sorted({rp for rp, inc in self.sel.rules if rp != "/"} | {x for x in self.pins if x != "/"},
                        key=lambda x: (x.count("/"), x))
-        dead = []
+        dead: list = []
         checked = 0
         for p in paths:
             if any(p.startswith(d + "/") for d in dead):

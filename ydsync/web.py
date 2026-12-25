@@ -18,6 +18,7 @@
   POST /api/confirm_delete             разрешить массовое удаление, остановленное защитой max_delete
 Все POST требуют заголовок X-YD (защита от запросов с чужих сайтов).
 """
+from typing import Any
 import base64
 import collections
 import hmac
@@ -65,8 +66,8 @@ class LogRing(logging.Handler):
 
     def __init__(self, n=5000, nerr=2000):
         super().__init__()
-        self.buf = collections.deque(maxlen=n)          # строки
-        self.errs = collections.deque(maxlen=nerr)      # строки уровня WARNING и выше
+        self.buf: collections.deque = collections.deque(maxlen=n)          # строки
+        self.errs: collections.deque = collections.deque(maxlen=nerr)      # строки уровня WARNING и выше
         self.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
 
     def emit(self, rec):
@@ -107,11 +108,11 @@ class App:
         self._wcache, self._wbusy = {}, set()
         self.ring = LogRing()
         logging.getLogger("ydsync").addHandler(self.ring)
-        self._speed = collections.deque()
-        self._tot = (0.0, None)
+        self._speed: collections.deque = collections.deque()
+        self._tot: tuple = (0.0, None)
         self._tot_busy = False
         self.jobs = {}
-        self.empty_state = {"state": "idle", "items": []}
+        self.empty_state: dict = {"state": "idle", "items": []}
         self.auth_state = {"state": "idle"}
         self._who = (0.0, "", None)
         self.restart_fn = lambda: autostart.restart_self()      # systemd / docker / launchd / WinSW перезапустят сами, в Windows без службы запускаем новый процесс
@@ -212,7 +213,7 @@ class App:
         """Файлы и папки на устройстве, ещё не выгруженные в облако (в том числе ждущие подтверждения max_upload)."""
         up = self.eng.up
         paths = sorted(up.pending_paths)
-        folders = {}
+        folders: dict = {}
         for p in paths:
             d = posixpath.dirname(p) or "/"
             folders[d] = folders.get(d, 0) + 1
@@ -725,7 +726,7 @@ class App:
         for tid, fr in sys._current_frames().items():
             st = traceback.extract_stack(fr)[-6:]
             out.append({"name": names.get(tid, str(tid)),
-                        "stack": ["%s:%d %s" % (os.path.basename(f.filename), f.lineno, f.name) for f in st]})
+                        "stack": ["%s:%s %s" % (os.path.basename(f.filename), f.lineno, f.name) for f in st]})
         return {"threads": out}
 
     def reread(self, path):
@@ -848,7 +849,7 @@ class App:
             meta.append(m)
         where = {k: (gi, fi) for gi, (_, keys) in enumerate(self.SETTING_GROUPS) for fi, k in enumerate(keys)}
         for m in meta:
-            gi, fi = where.get(m["key"], (len(self.SETTING_GROUPS), 0))
+            gi, fi = where.get(str(m["key"]), (len(self.SETTING_GROUPS), 0))
             m["group"] = self.SETTING_GROUPS[gi][0] if gi < len(self.SETTING_GROUPS) else "Прочее"
             m["_o"] = (gi, fi)
         meta.sort(key=lambda m: m.pop("_o"))
@@ -1189,7 +1190,8 @@ class App:
 
     def _disk_info(self):
         """Свободное место на разделах зеркала и архива (один раздел показывается один раз)."""
-        out, seen = [], {}
+        out: list = []
+        seen: dict = {}
         for key, path in ([("mirror", self.cfg.get("mirror_root")), ("archive", self.cfg.get("archive_root"))]
                           + [("place:" + k, v) for k, v in sorted(self.eng.places.items())]):
             if not path:
@@ -1694,13 +1696,13 @@ def make_handler(app, user, password):
 
 class _TlsServer(ThreadingHTTPServer):
     """HTTPS: рукопожатие делается в потоке запроса (медленный или битый клиент не задерживает приём остальных)."""
-    ctx = None
+    ctx: Any = None
 
     def finish_request(self, request, client_address):
         try:
             request.settimeout(15)
             if request.recv(1, socket.MSG_PEEK) not in (b"\x16", b""):       # не TLS (не ClientHello): открыли по http://
-                self._redirect_to_https(request)
+                self._redirect_to_https(request)  # type: ignore[attr-defined]
                 return
             tls = self.ctx.wrap_socket(request, server_side=True)
             tls.settimeout(None)
@@ -1775,7 +1777,7 @@ def start(cfg, eng, db, sel, api):
         scheme, cls = "https", _TlsServer
     srv = cls((host, port), make_handler(app, cfg["web_user"], pw))
     if ctx:
-        srv.ctx = ctx
+        setattr(srv, "ctx", ctx)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True, name="web").start()
     log.info("веб-интерфейс: %s://%s:%d/", scheme, host, port)

@@ -7,9 +7,15 @@ import threading
 import time
 from .api import ApiError
 from .enghelp import log
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class ScanMixin:
+class ScanMixin(_Base):
     # ---------- обход облака ----------
     def remote_removed(self, p):
         self.remote_removed_many([p])
@@ -150,7 +156,7 @@ class ScanMixin:
         """targets: список (путь, full). Обход параллельный, скорость задаёт общий RateLimiter."""
         if not targets:
             return
-        q = queue.Queue()
+        q: queue.Queue = queue.Queue()
         for t in targets:
             q.put(t)
 

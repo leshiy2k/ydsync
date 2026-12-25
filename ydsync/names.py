@@ -70,7 +70,8 @@ def assign(items, current, plain, ci):
     plain_keys: dict = {}
     for n in info:
         plain_keys.setdefault(k(plain(n)), []).append(n)
-    used, out = {}, {}
+    used: dict = {}
+    out: dict = {}
     # владельцы имён: сначала уже назначенные (не «близнецы»), затем те, у кого есть только имя по правилу
     for name in sorted(info):
         loc = current.get(name)

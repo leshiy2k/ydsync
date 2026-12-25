@@ -5,9 +5,15 @@ import time
 
 from .api import ApiError
 from .enghelp import log
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class PriorityMixin:
+class PriorityMixin(_Base):
     def add_priority(self, p):
         """Скачать файл/папку вне очереди: выбираем её для синхронизации и качаем первой."""
         p = "/" + "/".join(x for x in str(p).split("/") if x)

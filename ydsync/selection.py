@@ -47,7 +47,9 @@ class Selection:
 
     def _index(self):
         """Правила в словарь: поиск самого длинного совпадения идёт по предкам пути (O(глубина), а не O(правил))."""
-        m, anc, exact = {}, set(), {}
+        m: dict = {}
+        anc: set = set()
+        exact: dict = {}
         for rp, inc in self.rules:
             exact[rp] = inc                      # при дублях побеждает последнее правило (как в прежнем цикле)
             m.setdefault(rp, inc)

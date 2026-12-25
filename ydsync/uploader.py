@@ -87,7 +87,7 @@ class Uploader:
         self.new_dirs = {}             # новые пустые папки на NAS: путь -> что добавить в выбор
         self.errors = 0
         self.grace_next = 0.0
-        self.protect = set()           # изменены на NAS, ещё не выгружены: reconcile не должен затирать их версией облака
+        self.protect: set = set()           # изменены на NAS, ещё не выгружены: reconcile не должен затирать их версией облака
 
     # ---------- управление из интерфейса ----------
     def confirm_upload(self):
@@ -276,7 +276,8 @@ class Uploader:
             return
         self.new_dirs = {}
         noup = eng.db.noup_all()
-        new, budget = [], [self.MAX_META]
+        new: list = []
+        budget = [self.MAX_META]
 
         def visit(d):
             lp = eng.root if d == "/" else eng.local_path(d)
@@ -347,7 +348,10 @@ class Uploader:
                     for r in eng.db.local_in_subtree(sd):
                         rows[r["path"]] = r
         noup = eng.db.noup_all()
-        new, mod, gone, seen = [], [], [], set()
+        new: list = []
+        mod: list = []
+        gone: list = []
+        seen: set = set()
         for d in dirs:
             if not os.path.isdir(eng.root if d == "/" else eng.local_path(d)):
                 continue
@@ -373,7 +377,10 @@ class Uploader:
             return self.scan_dirs(dirs)
         rows = {r["path"]: r for r in eng.db.iter_local()}
         noup = eng.db.noup_all()
-        new, mod, gone, seen = [], [], [], set()
+        new: list = []
+        mod: list = []
+        gone: list = []
+        seen: set = set()
         roots = eng.roots()
         for root in roots:
             self._walk(root, rows, noup, new, mod, seen)
@@ -407,7 +414,7 @@ class Uploader:
         if os.path.isfile(lp):
             self._file(rp, lp, rows, noup, new, mod, seen, node=None, check_node=True)
             return
-        done = set()
+        done: set = set()
         if os.path.isdir(lp):
             self._walk_dir(rp, lp, rows, noup, new, mod, seen, deep, done)
         # папки привязок лежат вне этого каталога на устройстве: заходим в них как в вложенные
@@ -667,12 +674,14 @@ class Uploader:
         Облако читаем по папкам (один запрос на 1000 файлов), md5 считаем только у файлов с совпавшими именем и размером."""
         eng = self.eng
         from .engine import parse_ts
-        by_dir = {}
+        by_dir: dict = {}
         for item in new:
             by_dir.setdefault(posixpath.dirname(item[0]) or "/", []).append(item)
-        keep, adopted = [], 0
-        incl, seen, read_b, t_log, total = [], 0, 0, time.time(), len(new)
-        pend = []                                        # файлы, записанные в базу, но ещё не включённые в выбор
+        keep: list = []
+        adopted = 0
+        incl: list = []
+        seen, read_b, t_log, total = 0, 0, time.time(), len(new)
+        pend: list = []                                        # файлы, записанные в базу, но ещё не включённые в выбор
         try:
             return self._drop_already_in_cloud_loop(new, by_dir, keep, incl, pend, seen, read_b, t_log, total)
         finally:

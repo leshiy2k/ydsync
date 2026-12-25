@@ -46,7 +46,7 @@ class TokenStore:
         self.default_client_id = str(cfg.get("oauth_client_id", "") or "")
         # пароль приложения: oauth.json > config.toml (oauth_client_secret) > вшитый при сборке (_secret.py)
         try:
-            from . import _secret
+            from . import _secret  # type: ignore[attr-defined]
             built = str(getattr(_secret, "CLIENT_SECRET", "") or "")
         except ImportError:
             built = ""

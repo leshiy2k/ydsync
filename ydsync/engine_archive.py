@@ -6,9 +6,15 @@ import shutil
 import time
 
 from .enghelp import log, md5_file, parse_ts
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class ArchiveMixin:
+class ArchiveMixin(_Base):
     def restore_from_archive(self, p, md5, size, modified, lp):
         """Файл, удалённый в облаке и убранный в архив, потом восстановили из корзины: возвращаем архивную копию
         (совпали md5 и размер) на место, облако не качаем. True, если вернули."""

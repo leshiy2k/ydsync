@@ -73,7 +73,7 @@ def find(eng, progress=None):
                 pg["items"].append(found[p])
     # оставляем только самые верхние
     keys = sorted(found)
-    top = []
+    top: list = []
     for k in keys:
         if top and (k == top[-1] or k.startswith(top[-1] + "/")):
             continue
@@ -213,11 +213,11 @@ def find_live(eng, progress=None, stop=None, include_excluded=False):
 
 def merge(a, b):
     """Объединяет списки пустых папок, оставляя только самые верхние (вложенные считаются в «nested»)."""
-    items = {}
+    items: dict = {}
     for it in list(a) + list(b):
         items.setdefault(it["path"], dict(it))
     keys = sorted(items)
-    top = []
+    top: list = []
     for k in keys:
         if top and k.startswith(top[-1] + "/"):
             top_it = items[top[-1]]

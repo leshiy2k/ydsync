@@ -7,9 +7,15 @@ import time
 
 from .api import Cancelled
 from .enghelp import GIB, DiskFull, log, parse_ts
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class OpenMixin:
+class OpenMixin(_Base):
     # ---------- открыть файл по двойному клику ----------
     def cache_path(self, p):
         parts = [self.plain_comp(x) for x in p.split("/") if x]

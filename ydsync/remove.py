@@ -11,7 +11,7 @@ log = logging.getLogger("ydsync")
 
 
 def remove(eng, paths):
-    res = []
+    res: list = []
     for raw in paths:
         p = "/" + "/".join(x for x in str(raw).split("/") if x)
         r = {"path": p, "ok": False, "msg": ""}

@@ -92,7 +92,7 @@ class Updater:
         self.cfg, self.db = cfg, db
         self.restart = restart or (lambda: os._exit(3))
         self.lock = threading.Lock()
-        self.state = {"latest": "", "url": PAGE, "notes": "", "checked": 0.0, "error": "", "asset": None}
+        self.state: dict = {"latest": "", "url": PAGE, "notes": "", "checked": 0.0, "error": "", "asset": None}
         self.busy = ""          # что делаем сейчас (для интерфейса)
         self.msg = ""           # последнее сообщение об установке
         self.cmd = ""           # команда для ручной установки, если автоматически не вышло

@@ -6,9 +6,15 @@ import time
 from .api import ApiError
 from .db import sub_range
 from .enghelp import log
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class TrashMixin:
+class TrashMixin(_Base):
     def trash_collect(self):
         """Читает корзину Диска (долго, можно в отдельном потоке) и возвращает пути, удалённые в облаке и известные нам."""
         self.last_trash = time.time()

@@ -7,9 +7,15 @@ import time
 
 from . import names as _names
 from .enghelp import log
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class PlacesMixin:
+class PlacesMixin(_Base):
     # ---------- привязки: облачная папка хранится не в зеркале, а в другой папке на устройстве ----------
     def _set_places(self, places):
         out = {}

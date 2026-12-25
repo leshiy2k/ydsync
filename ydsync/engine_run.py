@@ -5,9 +5,15 @@ import time
 from .api import ApiError
 from .enghelp import log
 from .watcher import Watcher
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class RunMixin:
+class RunMixin(_Base):
     def stop_index_all(self):
         """Остановить чтение всего диска: уже прочитанное остаётся, непрочитанное можно дочитать позже."""
         if self.index_state in ("pending", "running"):

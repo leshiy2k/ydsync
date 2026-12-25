@@ -224,7 +224,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         if len(roots) < 2:
             return roots
         types = self.db.rows_in("nodes", "path,type,parent", "path", roots)
-        by_parent = {}
+        by_parent: dict = {}
         for p in roots:
             r = types.get(p)
             if r is not None and r["type"] == "file":

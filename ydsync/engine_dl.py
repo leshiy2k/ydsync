@@ -8,9 +8,15 @@ import threading
 import time
 import urllib.error
 from .enghelp import GIB, DiskFull, log, md5_file, parse_ts
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .engine_host import Host as _Base
+else:
+    _Base = object
 
 
-class DownloadMixin:
+class DownloadMixin(_Base):
     # ---------- скачивание параллельно с обходом ----------
     def _cheap_synced(self, row):
         """Быстрая проверка без хэширования: файл уже скачан и совпадает с записью облака."""
