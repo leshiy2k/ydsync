@@ -823,6 +823,9 @@ class App:
         ("Веб-интерфейс: HTTPS", ("web_tls_cert", "web_tls_key")),
     )
 
+    NO_CYCLE_SETTINGS = frozenset(k for g, keys in SETTING_GROUPS
+                                  if g.startswith(("Обновление", "Веб-интерфейс")) for k in keys)
+
     def settings(self):
         docker = os.path.exists("/.dockerenv")
         env = [k for k, *_ in cfgmod.EDITABLE if os.environ.get("YDSYNC_" + k.upper())]
@@ -889,8 +892,8 @@ class App:
         log.info("веб: изменены настройки: %s", ", ".join(sorted(changes)))
         if moving:
             self.start_move(new_mirror)
-        else:
-            self.eng.request_cycle()
+        elif any(k not in self.NO_CYCLE_SETTINGS for k in changes):
+            self.eng.request_cycle()                # на синхронизацию не влияют только обновление и веб-интерфейс
         return {"changed": sorted(list(changes) + (["mirror_root"] if moving else [])),
                 "restart_required": sorted(restart), "moving": moving}
 

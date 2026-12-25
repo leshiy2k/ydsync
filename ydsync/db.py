@@ -551,20 +551,34 @@ class DB:
         return self.q("SELECT path,md5,size,mtime FROM local WHERE path=? OR (path>=? AND path<?)",
                       (p, lo, hi), fresh=False)
 
+    def _local_level(self, p: str):
+        """Один уровень под p: (файлы прямо в p, подпапки первого уровня). Идёт перескоками по индексу пути:
+        каждая подпапка пропускается целиком одним запросом. Раньше перебиралась вся ветка таблицы local
+        (для корня миллионы строк): запрос держал базу по 3-4 с и мешал остальным потокам."""
+        lo, hi = sub_range(p)
+        n = len(lo)
+        files, dirs, cur = [], [], lo
+        while True:
+            r = self.q("SELECT path,md5,size,mtime FROM local WHERE path>=? AND path<? ORDER BY path LIMIT 1",
+                       (cur, hi), fresh=False)
+            if not r:
+                return files, dirs
+            path = r[0]["path"]
+            i = path.find("/", n)
+            if i < 0:
+                files.append(r[0])
+                cur = path + "\x00"                    # следующая строка после этого файла
+            else:
+                dirs.append(path[:i])
+                cur = path[:i] + "0"                   # сразу за всей подпапкой: '0' идёт после '/'
+
     def local_in_dir(self, p: str):
         """Только файлы, лежащие прямо в папке p (без вложенных): для корня это не весь список local."""
-        lo, hi = sub_range(p)
-        n = len(lo)
-        return self.q("SELECT path,md5,size,mtime FROM local WHERE path>=? AND path<? AND instr(substr(path,?),'/')=0",
-                      (lo, hi, n + 1), fresh=False)
+        return self._local_level(p)[0]
 
     def local_subdirs(self, p: str):
-        """Подпапки первого уровня под p, в которых есть записи local (считает SQLite, строки в Python не идут)."""
-        lo, hi = sub_range(p)
-        n = len(lo)
-        rows = self.q("SELECT DISTINCT substr(path,1,?+instr(substr(path,?),'/')-1) d FROM local "
-                      "WHERE path>=? AND path<? AND instr(substr(path,?),'/')>0", (n, n + 1, lo, hi, n + 1), fresh=False)
-        return [r["d"] for r in rows]
+        """Подпапки первого уровня под p, в которых есть записи local."""
+        return self._local_level(p)[1]
 
     def iter_local(self):
         return self._paged("path,md5,size,mtime", "local WHERE 1=1", "path")

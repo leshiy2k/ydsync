@@ -197,6 +197,18 @@ class TestWeb(Base):
         self.assertEqual(len(ring.query(100, "warning")), 1)        # общий буфер забит статистикой, ошибка сохранилась
         self.assertEqual(ring.query(100, "all", quiet=True), [])
 
+    def test_unrelated_settings_do_not_restart_cycle(self):
+        cp = os.path.join(self.tmp, "config2.toml")
+        open(cp, "w", encoding="utf-8").write('download_workers = 3\n')
+        self.app.config_path = cp
+        calls = []
+        orig = self.eng.request_cycle
+        self.eng.request_cycle = lambda *a, **k: (calls.append(1), orig(*a, **k))[1]
+        self.post("/api/settings", {"values": {"update_portainer_url": "https://x:1"}})
+        self.assertEqual(calls, [])                         # обновление через Portainer на синхронизацию не влияет
+        self.post("/api/settings", {"values": {"download_workers": "7"}})
+        self.assertEqual(calls, [1])                        # а скачивание влияет
+
     def test_settings(self):
         cp = os.path.join(self.tmp, "config.toml")
         with open(cp, "w", encoding="utf-8") as f:

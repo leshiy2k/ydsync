@@ -126,6 +126,10 @@ class RunMixin:
         if full and not self.errors and not self.interrupt.is_set() and not self.fatal:
             self.db.meta_set("last_full", time.time())
             self.db.meta_set("walk_start", 0)               # проход завершён целиком
+            log.info("полный обход облака завершён")
+        elif full:
+            log.info("полный обход не завершён (ошибок: %d, прерван: %s, критическая ошибка: %s): отметка не ставится, продолжу",
+                     self.errors, self.interrupt.is_set(), bool(self.fatal))
         if not self.dry and not self.interrupt.is_set() and (full or time.time() - self._compact_at >= 600):
             # условия сворачивания проверяются по каждой папке отдельно (обход её подпапок завершён, все файлы выбраны,
             # исключений нет), поэтому ошибка в другом месте или незавершённый общий обход ему не мешают
