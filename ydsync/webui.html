@@ -97,6 +97,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .tn .ar{width:18px;text-align:center;flex:none;opacity:.7}
 .tn .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tn .st,.tn .lnk{flex:none}
+.tn .tsz{flex:none;margin-left:auto;padding-left:8px;font-size:12px;color:var(--mut);font-weight:400}
 .xhead,.xr{display:grid;grid-template-columns:minmax(0,1fr) var(--c1,100px) var(--c2,150px) var(--c3,140px);align-items:center}
 .xhead{padding-right:var(--sbw,0px);background:var(--card);border:1px solid var(--line);border-bottom:0;border-radius:10px 10px 0 0;font-size:13px;color:var(--mut);user-select:none}
 .xhead div{padding:6px 10px;cursor:pointer;border-right:1px solid var(--line);position:relative;overflow:hidden;white-space:nowrap}.xrs{position:absolute;left:0;top:0;bottom:0;width:7px;cursor:col-resize}.xrs:hover,.xrs.on{background:rgba(43,108,255,.35)}.xhead div:last-child{border:0}
@@ -659,7 +660,8 @@ function renderTree() {
     const si = e ? stIcon(e) : ["☁️", "Яндекс.Диск"];
     const row = h("div", {class: "tn" + (p === cur ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: p},
       ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name}),
-      e && e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null);
+      e && e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null,
+      e && e.scanned && e.bytes ? h("span", {class: "tsz", text: (e.incomplete ? "≥ " : "") + fmt(e.bytes)}) : null);
     row.addEventListener("click", () => go(p));
     dropHandlers(row, p);
     if (e) row.addEventListener("contextmenu", ev => { ev.preventDefault(); showMenu(ev.clientX, ev.clientY, [e]); });
@@ -720,7 +722,7 @@ function viewItems() {
   a.sort((x, y) => {
     if ((x.type === "dir") !== (y.type === "dir")) return x.type === "dir" ? -1 : 1;
     let r = 0;
-    if (sortKey === "size") r = (x.size || 0) - (y.size || 0);
+    if (sortKey === "size") r = szOf(x) - szOf(y);
     else if (sortKey === "date") r = (x.modified || "").localeCompare(y.modified || "");
     else if (sortKey === "type") r = typeOf(x).localeCompare(typeOf(y), "en");
     else r = byName(x, y);
@@ -728,6 +730,8 @@ function viewItems() {
   });
   return a;
 }
+const szOf = e => e.type === "file" ? (e.size || 0) : (e.scanned ? (e.bytes || 0) : 0);
+const szText = e => e.type === "file" ? fmt(e.size) : (e.scanned && e.bytes ? (e.incomplete ? "≥ " : "") + fmt(e.bytes) : "");
 const COLDEF = [100, 150, 140];
 function loadCols() {
   let c = [];
@@ -774,7 +778,7 @@ function rowEl(e, i) {
   const row = h("div", {class: "xr" + (sel.has(e.path) ? " xs" : "") + (cut ? " cut" : ""), title: tip(e), draggable: true},
     h("div", {class: "xn"}, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0], title: si[1]}), h("span", {text: e.type === "dir" ? "📁 " : "📄 "}), h("span", {class: "nm", text: e.name}), e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null, e.public ? h("span", {class: "lnk", text: " 🔗", title: "Есть публичная ссылка"}) : null,
       e.folder ? h("span", {class: "fld2", text: e.folder, title: e.folder}) : null),
-    h("div", {class: "xc r", text: e.type === "file" ? fmt(e.size) : ""}), h("div", {class: "xc", text: typeOf(e)}), h("div", {class: "xc", text: fmtDate(e.modified)}));
+    h("div", {class: "xc r", text: szText(e), title: e.type === "dir" && e.scanned && e.incomplete ? "Не все вложенные папки ещё прочитаны, размер неполный" : ""}), h("div", {class: "xc", text: typeOf(e)}), h("div", {class: "xc", text: fmtDate(e.modified)}));
   row.dataset.path = e.path;
   row.addEventListener("click", ev => {
     ev.stopPropagation();

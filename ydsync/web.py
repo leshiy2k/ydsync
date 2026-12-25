@@ -324,6 +324,10 @@ class App:
         if scanned:
             e["files"], e["bytes"] = self.db.subtree_stats(p)
             e["local_files"], e["local_bytes"] = self.db.local_stats(p)
+            lo, hi = sub_range(p)                    # есть ли внутри непрочитанные папки: тогда размер неполный (≥)
+            e["incomplete"] = bool(self.db.q("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
+                                             "WHERE n.type='dir' AND n.path>=? AND n.path<? AND COALESCE(d.scanned,0)=0 LIMIT 1",
+                                             (lo, hi)))
         if partial:
             # папка выбрана частично: нужные файлы считаем отдельно (остальные скачивать не нужно);
             # на огромных поддеревьях это минуты, поэтому считаем в фоне и отдаём последнее известное значение

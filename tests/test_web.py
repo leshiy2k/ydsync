@@ -811,6 +811,21 @@ class TestDiskInfo(TestWeb):
             self.assertLessEqual(it["free"], it["total"])
 
 
+    def test_folder_size_comes_from_index_and_is_marked_incomplete(self):
+        self.fake.put("/a/sub/deep.bin", b"x" * 1000)
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.interrupt.clear()
+        self.assertTrue(self.eng.cycle(full=True))
+        a = self.names("/")["a"]
+        self.assertTrue(a["scanned"], a)
+        self.assertGreater(a["bytes"], 0)
+        self.assertIn("incomplete", a)
+        self.assertFalse(a["incomplete"])                       # все папки внутри прочитаны
+        self.db.x("UPDATE dirs SET scanned=0 WHERE path=?", ("/a/sub",))
+        self.app._dcache.clear()
+        a = self.names("/")["a"]
+        self.assertTrue(a["incomplete"])                        # /a/sub не прочитана: размер неполный
+
     def test_status_has_cloud_space(self):
         self.get("/api/status")                              # первый запрос запускает фоновое чтение
         end = time.time() + 10
