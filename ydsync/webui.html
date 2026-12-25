@@ -101,6 +101,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .xhead div{padding:6px 10px;cursor:pointer;border-right:1px solid var(--line);position:relative;overflow:hidden;white-space:nowrap}.xrs{position:absolute;left:0;top:0;bottom:0;width:7px;cursor:col-resize}.xrs:hover,.xrs.on{background:rgba(43,108,255,.35)}.xhead div:last-child{border:0}
 .xhead div:hover{color:var(--fg)}.xhead .r,.xr .r{text-align:right}
 .xlist .xc{outline:1px dotted var(--mut);outline-offset:-1px}
+.tn.tc{outline:1px solid rgba(43,108,255,.7);outline-offset:-1px;border-radius:4px}
 .treepane.kact,.xlist.kact{box-shadow:0 0 0 2px rgba(43,108,255,.35)}
 .xlist{background:var(--card);border:1px solid var(--line);min-height:120px;outline:0}
 .xlist.scroll{min-height:0}
@@ -168,7 +169,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
       </div>
     </div>
     <p class="chip">Значки: ☁️ только в облаке · ⬇️ качается · ⏳ выбрано, скачано не полностью · ❌ не скачивается (повтор раз в сутки) · ✅ скачано · ⬆ только на устройстве.
-      Правая кнопка — меню. Ctrl/Shift — несколько строк. F2, Delete, Ctrl+C/X/V, Backspace. Стрелки работают там, где последний раз кликнули. В дереве: ↑↓ — по папкам, ← → — свернуть/развернуть и подняться выше. В списке: Enter — открыть, пробел — отметить строку, Shift+↑↓ — диапазон, Ctrl+↑↓ — двигать курсор без выбора. Перетаскивание на папку — переместить (с Ctrl — копировать).</p>
+      Правая кнопка — меню. Ctrl/Shift — несколько строк. F2, Delete, Ctrl+C/X/V, Backspace. Стрелки работают там, где последний раз кликнули. В дереве: ↑↓ — по папкам (без открытия), ← → — свернуть/развернуть и подняться выше, Enter — открыть папку. В списке: Enter — открыть, пробел — отметить строку, Shift+↑↓ — диапазон, Ctrl+↑↓ — двигать курсор без выбора. Перетаскивание на папку — переместить (с Ctrl — копировать).</p>
   </section>
   <section id="tab-acc" style="display:none"><div class="list" style="padding:10px 14px">
     <p id="accstate" style="margin:0 0 8px;font-weight:550"></p>
@@ -627,7 +628,7 @@ function renderTree() {
       renderTree();
     });
     const si = e ? stIcon(e) : ["☁️", "Яндекс.Диск"];
-    const row = h("div", {class: "tn" + (p === cur ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: p},
+    const row = h("div", {class: "tn" + (p === cur ? " sel" : (p === tcur ? " tc" : "")), style: "padding-left:" + (4 + depth * 16) + "px", title: p},
       ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name}),
       e && e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null);
     row.addEventListener("click", () => go(p));
@@ -647,7 +648,7 @@ function renderTree() {
 
 // --- навигация ---
 async function go(p, push = true) {
-  cur = p; sel = new Set(); lastIdx = -1; filterText = ""; $("q").value = ""; searchQ = ""; $("snote").style.display = "none";
+  cur = p; tcur = p; sel = new Set(); lastIdx = -1; filterText = ""; $("q").value = ""; searchQ = ""; $("snote").style.display = "none";
   if (push) { hist.length = hp.i + 1; if (hist[hist.length - 1] !== p) hist.push(p); hp.i = hist.length - 1; }
   treeJson = ""; crumbs(); updSel();
   for (const a of parents(p)) openSet.add(a);
@@ -661,27 +662,28 @@ function goUp() { if (cur !== "/") go(parentOf(cur)); }
 // куда идут стрелки: туда, где в последний раз кликнули мышью (дерево слева или список справа)
 let kfocus = "list";
 function setKFocus(w) { kfocus = w; $("tree").classList.toggle("kact", w === "tree"); $("list").classList.toggle("kact", w === "list"); }
-// ↑/↓ в дереве: к предыдущей/следующей видимой строке
-// пробел: отметить/снять строку под курсором, остальное выделение остаётся
-function listSpace() {
-  const es = selEntries();
-  let i = listCursor();
-  if (i < 0) i = es.length ? items.findIndex(e => e.path === es[es.length - 1].path) : 0;
-  const p = items[i].path;
-  if (sel.has(p)) sel.delete(p); else sel.add(p);
-  lastIdx = i; setListCursor(i); refreshSel();
-  const row = $("list").children[i]; if (row && row.scrollIntoView) row.scrollIntoView({block: "nearest"});
+// курсор дерева (клавиатура): стрелки двигают только его, правая панель не перезагружается; Enter или клик открывают папку
+let tcur = "/";
+function treeRows() { return [...$("tree").querySelectorAll(".tn")]; }
+function treeCursorTo(p) {
+  tcur = p;
+  for (const r of treeRows()) { r.classList.toggle("tc", r.title === p && p !== cur); if (r.title === p && r.scrollIntoView) r.scrollIntoView({block: "nearest"}); }
 }
+function treeBase() { return treeRows().some(r => r.title === tcur) ? tcur : cur; }
+// ↑/↓: к предыдущей/следующей видимой строке
 function treeStep(d) {
-  const rows = [...$("tree").querySelectorAll(".tn")], i = rows.findIndex(r => r.classList.contains("sel")), n = rows[i + d];
-  if (n) go(n.title);
+  const rows = treeRows(), i = rows.findIndex(r => r.title === treeBase()), n = rows[i + d];
+  if (n) treeCursorTo(n.title);
 }
+// →: развернуть папку под курсором (уже развёрнута: к первой подпапке); ←: свернуть развёрнутую,
+// на свёрнутой подняться на уровень выше, и так до корня
 async function treeKey(k) {
+  const c = treeBase();
   if (k === "ArrowRight") {
-    if (!openSet.has(cur)) { openSet.add(cur); await ensureKids(cur); renderTree(); }
-    else { const c = (kids[cur] || [])[0]; if (c) go(c.path); }
-  } else if (openSet.has(cur)) { openSet.delete(cur); renderTree(); }
-  else if (cur !== "/") go(parentOf(cur));
+    if (!openSet.has(c)) { openSet.add(c); await ensureKids(c); renderTree(); treeCursorTo(c); }
+    else { const f = (kids[c] || [])[0]; if (f) treeCursorTo(f.path); }
+  } else if (openSet.has(c)) { openSet.delete(c); renderTree(); treeCursorTo(c); }
+  else if (c !== "/") treeCursorTo(parentOf(c));
 }
 function histGo(d) { const i = hp.i + d; if (i >= 0 && i < hist.length) { hp.i = i; go(hist[i], false); } }
 
@@ -1397,7 +1399,8 @@ document.addEventListener("keydown", ev => {
   const es = selEntries(), k = ev.key, ctrl = ev.ctrlKey || ev.metaKey, lk = k.toLowerCase();
   if ((k === " " || k === "Enter") && (t === "BUTTON" || t === "A")) return;      // у кнопки своя реакция на Enter и пробел
   let ok = true;
-  if (k === "Enter" && kfocus === "list" && es.length === 1) openEntry(es[0]);
+  if (k === "Enter" && kfocus === "tree") go(treeBase());
+  else if (k === "Enter" && kfocus === "list" && es.length === 1) openEntry(es[0]);
   else if (k === " " && kfocus === "list" && items.length) listSpace();
   else if (k === "Delete" && es.length) removeSel(es);
   else if (k === "F2" && es.length === 1) renameItem(es[0]);
