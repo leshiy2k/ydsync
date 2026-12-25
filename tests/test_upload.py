@@ -2365,3 +2365,46 @@ class TestProbeFiles(Up):
         os.makedirs(d)
         names.case_insensitive(d)
         self.assertEqual(os.listdir(d), [])
+
+
+class TestLongWindowsPaths(Up):
+    def _deep(self):
+        d = "/".join(["d" * 90] * 3)
+        self.fake.put("/a/%s/f.txt" % d, b"deep")
+        return "/a/%s/f.txt" % d
+
+    def test_too_long_path_is_marked_failed_without_downloading(self):
+        from ydsync import enghelp
+        p = self._deep()
+        self.eng.fs_win = True
+        calls = []
+        real = self.eng._download_one
+        self.eng._download_one = lambda *a, **k: (calls.append(1), real(*a, **k))[1]
+        old = enghelp._long_ok
+        enghelp._long_ok = False
+        try:
+            self.cycle()
+            self.assertEqual(calls, [])                          # не качали: упало бы при переименовании на место
+            f = self.db.fail_get(p)
+            self.assertTrue(f and "259" in f["err"] and "LongPathsEnabled" in f["err"], f)
+            self.assertTrue(os.path.exists(self.lp("/a/x.txt")))  # остальное скачивается как обычно
+            enghelp._long_ok = True                              # длинные пути включили (после перезапуска)
+            self.db.fail_del(p)
+            self.cycle()
+            self.assertEqual(open(self.eng.local_path(p), "rb").read(), b"deep")
+        finally:
+            enghelp._long_ok = old
+
+    def test_path_too_long_rule(self):
+        from ydsync import enghelp
+        old = enghelp._long_ok
+        enghelp._long_ok = False
+        try:
+            self.assertFalse(enghelp.path_too_long("C:\\" + "a" * 250, False))     # не Windows
+            self.assertFalse(enghelp.path_too_long("C:\\" + "a" * 100, True))
+            self.assertTrue(enghelp.path_too_long("C:\\" + "a" * 257, True))       # 260 знаков
+            self.assertFalse(enghelp.path_too_long("C:\\" + "a" * 256, True))      # ровно 259
+            enghelp._long_ok = True
+            self.assertFalse(enghelp.path_too_long("C:\\" + "a" * 400, True))
+        finally:
+            enghelp._long_ok = old

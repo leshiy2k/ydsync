@@ -11,6 +11,37 @@ class DiskFull(Exception):
     pass
 
 
+WIN_PATH_MAX = 259       # MAX_PATH (260) без завершающего нуля
+WIN_DIR_MAX = 247        # путь папки: Windows оставляет 12 знаков под имя 8.3, поэтому папка не длиннее 248 (с нулём)
+_long_ok = None
+
+
+def long_paths_enabled():
+    """Включены ли в Windows длинные пути (HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem\\LongPathsEnabled = 1).
+    Вне Windows ограничения нет. Результат запоминается на время работы."""
+    global _long_ok
+    if _long_ok is None:
+        import os
+        if os.name != "nt":
+            _long_ok = True
+        else:
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as k:
+                    _long_ok = int(winreg.QueryValueEx(k, "LongPathsEnabled")[0]) == 1
+            except (OSError, ImportError, ValueError):
+                _long_ok = False
+    return _long_ok
+
+
+def path_too_long(lp, win):
+    """True, если Windows не даст создать файл по этому пути (ограничение MAX_PATH при выключенных длинных путях)."""
+    if not win or long_paths_enabled():
+        return False
+    import os
+    return len(lp) > WIN_PATH_MAX or len(os.path.dirname(lp)) > WIN_DIR_MAX
+
+
 def parse_ts(s):
     try:
         return datetime.datetime.fromisoformat(s).timestamp()

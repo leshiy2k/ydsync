@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 import urllib.error
-from .enghelp import GIB, DiskFull, log, md5_file, parse_ts
+from .enghelp import GIB, WIN_PATH_MAX, DiskFull, log, md5_file, parse_ts, path_too_long
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -242,6 +242,11 @@ class DownloadMixin(_Base):
         if shutil.disk_usage(base).free - size < self.cfg["min_free_gb"] * GIB:
             raise DiskFull("мало места: останавливаюсь")
         lp = self.local_path(p)
+        if path_too_long(lp, self.fs_win):
+            # не качаем зря: файл целиком скачался бы во временную папку и упал бы при переименовании на место
+            self.note_fail(p, "путь длиннее %d знаков (%d), это ограничение Windows. Включи длинные пути "
+                              "(LongPathsEnabled) или выбери папку зеркала покороче" % (WIN_PATH_MAX, len(lp)), gone=True)
+            return False
         if self.local_changed(p, lp):                        # до регистрации в active, чтобы не мешать выгрузке
             self.ev("не скачан: изменён на устройстве", p, "решит выгрузка")
             return False
