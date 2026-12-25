@@ -2034,6 +2034,20 @@ class TestTrashImport(Up):
         st = self.eng.trash_imp
         self.assertEqual((st["files"], st["have_files"], st["todo_files"]), (3, 3, 0))
 
+    def test_empty_archive_folders_removed_right_after_download(self):
+        from ydsync import trashsync
+        self._setup_trash()
+        old = os.path.join(self.eng.archive_root, "2020-01-01", "x", "y")
+        os.makedirs(old)                                   # пустая цепочка папок, оставшаяся от прежней чистки вручную
+        stop = threading.Event()
+        trashsync.run(self.eng, "scan", stop)
+        self.assertTrue(os.path.isdir(old))                # подсчёт архив не трогает
+        trashsync.run(self.eng, "download", stop)
+        self.assertFalse(os.path.exists(os.path.join(self.eng.archive_root, "2020-01-01")))
+        day = os.path.join(self.eng.archive_root, time.strftime("%Y-%m-%d"))
+        self.assertTrue(os.path.isfile(os.path.join(day, "single.bin")))      # сохранённое на месте
+        self.assertTrue(os.path.isdir(self.eng.archive_root))
+
     def test_file_already_in_mirror_is_skipped(self):
         from ydsync import trashsync
         self.fake.trash_delete("/a/x.txt")

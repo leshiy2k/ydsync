@@ -228,6 +228,13 @@ def run(eng, mode, stop):
                  st["todo_bytes"] / 1e9, st["done_files"], st["errors"])
     finally:
         _lock.release()
+    if mode == "download":
+        # сохранение создаёт папки перед записью файлов (в том числе при остановке и ошибках): после прохода
+        # блокировка свободна, пустые папки архива убираем сразу, не дожидаясь суточной очистки
+        try:
+            eng.prune_empty_archive()
+        except Exception:
+            log.exception("очистка пустых папок архива после корзины")
 
 
 def start(eng, mode):
