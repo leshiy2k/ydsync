@@ -1741,7 +1741,7 @@ def _redirect_to_https(self, sock):
                   % (code, host, target)).encode("latin-1"))
 
 
-_TlsServer._redirect_to_https = _redirect_to_https
+setattr(_TlsServer, "_redirect_to_https", _redirect_to_https)
 
 
 def _tls_context(cfg):

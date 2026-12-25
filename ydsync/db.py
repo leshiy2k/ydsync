@@ -557,7 +557,9 @@ class DB:
         (для корня миллионы строк): запрос держал базу по 3-4 с и мешал остальным потокам."""
         lo, hi = sub_range(p)
         n = len(lo)
-        files, dirs, cur = [], [], lo
+        files: list = []
+        dirs: list = []
+        cur = lo
         while True:
             r = self.q("SELECT path,md5,size,mtime FROM local WHERE path>=? AND path<? ORDER BY path LIMIT 1",
                        (cur, hi), fresh=False)

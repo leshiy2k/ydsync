@@ -675,30 +675,30 @@ class SettingsDialog(QtWidgets.QDialog):
         for fl in data["fields"]:
             kind = fl["kind"]
             if kind == "bool":
-                e = QtWidgets.QCheckBox()
-                e.setChecked(str(fl["value"]).lower() == "true")
+                ed = QtWidgets.QCheckBox()
+                ed.setChecked(str(fl["value"]).lower() == "true")
             elif kind.startswith("enum:"):
-                e = QtWidgets.QComboBox()
-                e.addItems(kind.split(":")[1:])
-                e.setCurrentText(str(fl["value"]))
+                ed = QtWidgets.QComboBox()
+                ed.addItems(kind.split(":")[1:])
+                ed.setCurrentText(str(fl["value"]))
             else:
-                e = QtWidgets.QLineEdit("" if kind == "secret" else str(fl["value"]))
+                ed = QtWidgets.QLineEdit("" if kind == "secret" else str(fl["value"]))
                 if kind == "secret":
-                    e.setEchoMode(QtWidgets.QLineEdit.Password)
-                    e.setPlaceholderText("задан, пусто: не менять" if fl.get("set") else "не задан")
-            e.setEnabled(not fl.get("locked") and self.writable)
+                    ed.setEchoMode(QtWidgets.QLineEdit.Password)
+                    ed.setPlaceholderText("задан, пусто: не менять" if fl.get("set") else "не задан")
+            ed.setEnabled(not fl.get("locked") and self.writable)
             label = fl["label"] + (" ⟳" if fl["restart"] else "")
             cell = QtWidgets.QWidget()
             h = QtWidgets.QHBoxLayout(cell)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(e)
+            h.addWidget(ed)
             if kind == "path" and self.client.is_local() and not fl.get("locked"):
                 b = QtWidgets.QPushButton("Обзор…")
-                b.clicked.connect(lambda _=False, ed=e, k=fl["key"]: self.browse(ed, k == "mirror_root"))
+                b.clicked.connect(lambda _=False, ed=ed, k=fl["key"]: self.browse(ed, k == "mirror_root"))
                 h.addWidget(b)
             tip = fl.get("locked") or fl.get("hint") or ""
             if tip:
-                e.setToolTip(tip)
+                ed.setToolTip(tip)
                 cell2 = QtWidgets.QWidget()
                 v = QtWidgets.QVBoxLayout(cell2)
                 v.setContentsMargins(0, 0, 0, 0)
@@ -710,7 +710,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 v.addWidget(lb)
                 cell = cell2
             form.addRow(label + ":", cell)
-            self.edits[fl["key"]] = (fl, e)
+            self.edits[fl["key"]] = (fl, ed)
         self.daemon_tab.setWidget(body)
         self.msg.setText("Файл: %s%s. ⟳ = применяется после перезапуска демона." %
                          (data["config_path"], "" if self.writable else " (только чтение)"))

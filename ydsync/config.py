@@ -2,12 +2,12 @@ import os
 import sys
 
 try:
-    import tomllib
+    import tomllib  # type: ignore[import-not-found,unused-ignore]
 except ImportError:          # Python < 3.11 (Ubuntu 22.04 и др.)
     try:
-        import tomli as tomllib
+        import tomli as tomllib  # type: ignore[import-not-found,no-redef,unused-ignore]
     except ImportError:
-        tomllib = None
+        tomllib = None  # type: ignore[assignment,unused-ignore]
 
 
 def _mini_toml(text):
