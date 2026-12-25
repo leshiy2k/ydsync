@@ -303,6 +303,12 @@ class DB:
     def fsnames_all(self) -> dict:
         return {r["path"]: r["name"] for r in self.q("SELECT path,name FROM fsnames", fresh=False)}
 
+    def fsnames_del(self, path: str) -> None:
+        with self.lock:
+            self.c.execute("BEGIN")
+            self.c.execute("DELETE FROM fsnames WHERE path=?", (path,))
+            self.c.execute("COMMIT")
+
     def fsnames_put(self, rows: dict) -> None:
         if rows:
             with self.lock:

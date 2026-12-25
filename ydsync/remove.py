@@ -25,7 +25,11 @@ def remove(eng, paths):
             r["msg"] = "облако: %s" % e
             continue
         lp = eng.local_path(p)
-        if os.path.lexists(lp):
+        twin = eng.twin_survivor(p, {x for x in (str(y) for y in paths)})
+        if twin:
+            eng.db.local_del(p)                    # файл на диске нужен оставшейся записи облака (имя отличается регистром)
+            eng.adopt_twin_name(twin)
+        elif os.path.lexists(lp):
             dest = os.path.join(eng.archive_root, datetime.date.today().isoformat(), *[x for x in p.split("/") if x])
             if os.path.lexists(dest):
                 dest += ".%d" % int(time.time())

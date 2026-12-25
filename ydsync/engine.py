@@ -110,6 +110,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         except Exception:
             pass
         self.in_cycle = False
+        self.cycle_active = False          # идёт cycle() в потоке демона: в это время точечную выгрузку ведёт вспомогательный поток
         self.move_state = None
         self.up_files = 0
         self.up_bytes = 0
@@ -295,6 +296,40 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
     def rev_key(self, local_name):
         """Ключ сравнения имён на устройстве (без учёта регистра, если файловая система его не различает)."""
         return _names.fold(local_name) if self.fs_ci else local_name
+
+    def twin_survivor(self, p, removing=()):
+        """Файл p удаляется в облаке. Если рядом в облаке остаётся файл, у которого то же имя на устройстве (две записи,
+        различающиеся только регистром, с одним содержимым делят файл на диске), возвращает его облачный путь, иначе None."""
+        if not (self.fs_ci or self.fs_win):
+            return None
+        lp = self.local_path(p)
+        par = posixpath.dirname(p) or "/"
+        for n in self.db.children(par, fresh=True):
+            q = n["path"]
+            if q == p or q in removing or n["type"] != "file":
+                continue
+            if self.local_path(q) == lp:
+                return q
+        return None
+
+    def adopt_twin_name(self, t):
+        """Файл на диске делился с удалённой записью облака. Оставшейся записи t возвращаем её собственное имя
+        (A.JPG вместо a.jpg): закрепление снимается, файл переименовывается."""
+        old = self.local_path(t)
+        par = posixpath.dirname(t) or "/"
+        self.db.fsnames_del(t)
+        self.fsn.pop(t, None)
+        self.fsn_by_parent.get(par, {}).pop(posixpath.basename(t), None)
+        new = self.local_path(t)
+        if new == old or not os.path.lexists(old):
+            return
+        try:
+            if os.path.lexists(new) and not os.path.samefile(old, new):
+                return                                          # по новому имени уже лежит другой файл: не трогаем
+            os.rename(old, new)
+            log.info("имя на устройстве приведено к облачному: %s -> %s", os.path.basename(old), os.path.basename(new))
+        except OSError as e:
+            log.warning("не переименовал %s в %s: %s", old, new, e)
 
     def cloud_rev(self, parent, cloud_names):
         """{ключ имени на устройстве: облачное имя} для детей папки parent."""

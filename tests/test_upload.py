@@ -1631,6 +1631,47 @@ class TestFsNames(Up):
         self.assertEqual(self.fake.files["/a/photo.jpg"], b"same")
         self.assertEqual(self.fake.uploads, [])
 
+    def _twin_setup(self):
+        self.fake.put("/a/photo.jpg", b"same")
+        self.fake.put("/a/PHOTO.JPG", b"same")
+        self.cycle()
+        calls = []
+        real = self.eng._download_one
+        self.eng._download_one = lambda *a, **k: (calls.append(a[0]), real(*a, **k))[1]
+        return calls
+
+    def _local_names(self):
+        return sorted(n for n in os.listdir(self.lp("/a")) if n.lower() == "photo.jpg")
+
+    def test_deleting_the_owner_twin_renames_file_to_survivor(self):
+        """В облаке были a.jpg и A.JPG (один файл на диске); a.jpg удалён: файл на диске получает имя A.JPG без перекачки."""
+        calls = self._twin_setup()
+        owner = self._local_names()[0]                          # имя, под которым лежит общий файл
+        gone = "/a/" + owner
+        survivor = "photo.jpg" if owner == "PHOTO.JPG" else "PHOTO.JPG"
+        self.fake.delete(gone)
+        self.cycle()
+        self.cycle()
+        self.assertEqual(self._local_names(), [survivor])
+        self.assertEqual(open(os.path.join(self.lp("/a"), survivor), "rb").read(), b"same")
+        self.assertEqual(calls, [])                             # переименовано на месте, а не скачано заново
+        self.assertEqual(self.fake.uploads, [])
+        self.assertFalse(os.path.isdir(self.eng.archive_root) and os.listdir(self.eng.archive_root))   # в архив ничего не ушло
+
+    def test_remove_via_ui_of_twin_keeps_and_renames_file(self):
+        from ydsync import remove
+        calls = self._twin_setup()
+        owner = self._local_names()[0]
+        survivor = "photo.jpg" if owner == "PHOTO.JPG" else "PHOTO.JPG"
+        res = remove.remove(self.eng, ["/a/" + owner])
+        self.assertTrue(res[0]["ok"], res)
+        self.assertEqual(self._local_names(), [survivor])
+        self.assertEqual(self.fake.files["/a/" + survivor], b"same")
+        self.cycle()
+        self.assertEqual(self._local_names(), [survivor])
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.uploads, [])
+
     def test_case_twins_diverge_get_suffix(self):
         """Содержимое разошлось: настоящий конфликт, второе имя получает суффикс."""
         self.fake.put("/a/photo.jpg", b"same")
@@ -2408,3 +2449,48 @@ class TestLongWindowsPaths(Up):
             self.assertFalse(enghelp.path_too_long("C:\\" + "a" * 400, True))
         finally:
             enghelp._long_ok = old
+
+
+class TestInstantPassDuringCycle(Up):
+    def test_deleted_file_is_noticed_while_cycle_is_running(self):
+        """Полный обход идёт часами: проверка удалённого на устройстве не должна ждать его конца."""
+        self.fake.put("/a/x.txt", b"data")
+        self.cycle()
+        self.db.meta_set("last_full", str(time.time()))
+        os.remove(self.lp("/a/x.txt"))
+        runs = []
+        real = self.eng.up.run
+        self.eng.up.run = lambda dirs=None: (runs.append(dirs), real(dirs))[1]
+        self.eng.up.gone_first = {"/a/x.txt": time.time() - 99999}      # выдержка истекла
+        self.eng.cycle_active = True
+        try:
+            self.eng.instant_pass(during_cycle=True)
+        finally:
+            self.eng.cycle_active = False
+        self.assertEqual(runs, [["/a"]])
+        self.assertFalse(self.eng.in_cycle)                                # состояние цикла не тронуто
+
+    def test_not_during_first_walk_and_not_while_up_is_running(self):
+        runs = []
+        self.eng.up.run = lambda dirs=None: runs.append(dirs)
+        self.eng.up.gone_first = {"/a/x.txt": time.time() - 99999}
+        self.db.meta_set("last_full", "0")                                  # индекс облака ещё неполный
+        self.eng.instant_pass(during_cycle=True)
+        self.assertEqual(runs, [])
+        self.db.meta_set("last_full", str(time.time()))
+        self.eng.up.running = True                                          # обход выгрузки уже идёт
+        self.eng.instant_pass(during_cycle=True)
+        self.eng.up.running = False
+        self.assertEqual(runs, [])
+
+    def test_helper_thread_runs_only_while_cycle_active(self):
+        n = []
+        self.eng.instant_pass = lambda during_cycle=False: n.append(during_cycle)
+        self.eng.cycle_active = True
+        th = threading.Thread(target=lambda: self.eng._instant_during_cycle(period=0.05), daemon=True)
+        th.start()
+        time.sleep(0.4)
+        self.eng.cycle_active = False
+        th.join(2)
+        self.assertFalse(th.is_alive())
+        self.assertTrue(n and all(n))

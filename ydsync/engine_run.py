@@ -182,10 +182,15 @@ class RunMixin(_Base):
             self.watcher.stop()
             self.watcher = None
 
-    def instant_pass(self):
-        """Точечная выгрузка по событиям inotify и по истёкшей выдержке удалений."""
+    def instant_pass(self, during_cycle=False):
+        """Точечная выгрузка по событиям inotify и по истёкшей выдержке удалений.
+        during_cycle: вызов из вспомогательного потока, пока идёт долгий цикл (полный обход облака занимает часы):
+        без него удалённое на устройстве скачивание возвращало бы раньше, чем выгрузка это заметит."""
         if (self.watcher is None and not self.up.gone_first) or self.paused or self.fatal or not self.cfg.get("upload_enabled"):
             return
+        if during_cycle and (self.up.running or self.interrupt.is_set() or self.dry
+                             or not float(self.db.meta_get("last_full", 0) or 0)):
+            return                      # уже идёт обход выгрузки; либо индекс облака ещё неполный (первый обход)
         dirs = set()
         if self.watcher is not None:
             for ld in self.watcher.take_ready():
@@ -194,8 +199,9 @@ class RunMixin(_Base):
         dirs |= set(self.up.grace_dirs())
         if not dirs:
             return
-        self.in_cycle = True
-        self.phase = "выгрузка"
+        if not during_cycle:
+            self.in_cycle = True
+            self.phase = "выгрузка"
         try:
             self.up.run(sorted(dirs))
         except ApiError as e:
@@ -204,8 +210,20 @@ class RunMixin(_Base):
         except Exception:
             log.exception("точечная выгрузка")
         finally:
-            self.in_cycle = False
-            self.phase = "ожидание"
+            if not during_cycle:
+                self.in_cycle = False
+                self.phase = "ожидание"
+
+    def _instant_during_cycle(self, period=2.0):
+        """Вспомогательный поток на время одного cycle(): точечная выгрузка не ждёт конца цикла."""
+        while self.cycle_active:
+            time.sleep(period)
+            if not self.cycle_active:
+                break
+            try:
+                self.instant_pass(during_cycle=True)
+            except Exception:
+                log.exception("точечная выгрузка во время цикла")
 
     PROBE_PREFIXES = (".ydsync-case-probe", ".ydsync-write-test", ".ydsync-mnt-test")
 
@@ -329,9 +347,12 @@ class RunMixin(_Base):
                 if full_due or changed or retry:
                     log.info("цикл: %s", "полный" if full_due else "быстрый")
                     self.in_cycle = True
+                    self.cycle_active = True
+                    threading.Thread(target=self._instant_during_cycle, daemon=True, name="instant").start()
                     try:
                         ok = self.cycle(full=full_due)
                     finally:
+                        self.cycle_active = False
                         self.in_cycle = False
                     retry = not ok
                     if ok:

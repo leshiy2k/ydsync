@@ -113,6 +113,7 @@ class App:
         self._tot_busy = False
         self.jobs = {}
         self.empty_state: dict = {"state": "idle", "items": []}
+        self.dupes_state: dict = {"state": "idle"}
         self.auth_state = {"state": "idle"}
         self._who = (0.0, "", None)
         self.restart_fn = lambda: autostart.restart_self()      # systemd / docker / launchd / WinSW перезапустят сами, в Windows без службы запускаем новый процесс
@@ -484,6 +485,51 @@ class App:
         if st.get("state") == "running":                 # удаление во время поиска: поиск не прерываем
             self.empty_deleted = getattr(self, "empty_deleted", set()) | gone
         st["items"] = [i for i in st.get("items", []) if i["path"] not in gone]
+        self.cache.clear()
+        return {"results": res}
+
+    def dupes_scan(self, min_mb=1.0, same_name=False, only_selected=False):
+        if self.dupes_state.get("state") == "running":
+            return
+        try:
+            min_size = int(float(min_mb) * (1 << 20))
+        except (TypeError, ValueError):
+            raise ValueError("min_mb")
+        pg = {"phase": "старт", "n": 0, "t0": time.time()}
+        params = {"min_mb": float(min_mb), "same_name": bool(same_name), "only_selected": bool(only_selected)}
+        self.dupes_state = {"state": "running", "progress": pg, "params": params}
+
+        def job():
+            from . import dupes
+            try:
+                r = dupes.find(self.eng, min_size, bool(same_name), bool(only_selected), pg)
+                self.dupes_state = dict(r, state="done", at=time.time(), params=params)
+            except Exception as e:
+                log.warning("поиск дублей: %s", e)
+                self.dupes_state = {"state": "error", "error": str(e), "params": params}
+        threading.Thread(target=job, daemon=True).start()
+
+    def dupes_view(self):
+        st = self.dupes_state
+        if st.get("state") == "running":
+            return {"state": "running", "progress": st.get("progress"), "params": st.get("params")}
+        return st
+
+    def dupes_delete(self, groups):
+        from . import dupes, remove
+        with self.lock:
+            res = dupes.delete(self.eng, groups, lambda ps: remove.remove(self.eng, ps))
+        gone = {r["path"] for r in res if r["ok"]}
+        st = self.dupes_state
+        if st.get("state") == "done" and gone:                  # убираем удалённое из показанного списка
+            keep = []
+            for g in st.get("groups", []):
+                g["files"] = [f for f in g["files"] if f["path"] not in gone]
+                if len(g["files"]) > 1:
+                    keep.append(g)
+            st["wasted"] = sum(g["size"] * (len(g["files"]) - 1) for g in keep)
+            st["groups"] = keep
+            st["total_groups"] = len(keep)
         self.cache.clear()
         return {"results": res}
 
@@ -1460,6 +1506,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.auth_info())
                 if u.path == "/api/empty":
                     return self._send(200, app.empty_view())
+                if u.path == "/api/dupes":
+                    return self._send(200, app.dupes_view())
                 if u.path == "/api/search":
                     return self._send(200, app.search(q.get("q", [""])[0]))
                 if u.path == "/api/fs":
@@ -1582,6 +1630,13 @@ def make_handler(app, user, password):
                     app.empty_scan(bool(body.get("deep")), bool(body.get("excluded")))
                 elif path == "/api/empty/stop":
                     app.empty_stop()
+                elif path == "/api/dupes/scan":
+                    app.dupes_scan(body.get("min_mb", 1), bool(body.get("same_name")), bool(body.get("only_selected")))
+                elif path == "/api/dupes/delete":
+                    groups = body.get("groups")
+                    if not isinstance(groups, list) or not groups or not all(isinstance(g, dict) for g in groups):
+                        raise ValueError("groups")
+                    return self._send(200, app.dupes_delete(groups[:3000]))
                 elif path == "/api/empty/delete":
                     paths = body.get("paths")
                     if not isinstance(paths, list) or not paths:

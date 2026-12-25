@@ -136,7 +136,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
   <div class="act"><a id="actlink" style="cursor:pointer;color:var(--acc)"></a></div>
   <div id="actlist" style="display:none"></div>
 </header>
-<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
+<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="dupes">Дубли</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
 <main>
   <div id="banners" style="max-height:35vh;overflow-y:auto"></div>
   <section id="tab-tree">
@@ -190,6 +190,16 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
       <label class="meta" style="flex-basis:100%"><input type="checkbox" id="emptyexcl"> включая исключённые («−»)</label>
       <label class="meta" style="display:flex;gap:8px;align-items:center;flex-basis:100%" title="Клик: все → никто → прежний выбор («–») → все"><input type="checkbox" id="emptyall"><b>Отметить все</b> <span id="emptycnt"></span></label></div>
     <div id="emptylist" class="list scroll" style="margin-top:2px"></div></div></section>
+  <section id="tab-dupes" style="display:none"><div class="pane" style="padding:8px 0">
+    <p class="meta" style="white-space:normal">Ищу файлы с одинаковым содержимым (md5 и размер) среди уже прочитанных папок облака, ничего не скачивая. Отмеченные копии уходят в корзину Диска и в архив на устройстве; в каждой группе остаётся хотя бы одна. Перед удалением каждая копия сверяется с живым облаком.</p>
+    <div class="xtool">
+      <label class="meta">Не меньше <input type="number" id="dupmin" value="1" min="0" step="0.1" style="width:70px"> МБ</label>
+      <label class="meta"><input type="checkbox" id="dupname"> только с одинаковым именем</label>
+      <label class="meta"><input type="checkbox" id="dupsel"> только выбранные для синхронизации</label>
+      <button id="dupscan">Найти дубли</button><span class="meta" id="dupmsg"></span>
+      <label class="meta" style="flex-basis:100%">Отметить лишние: <select id="dupmode"><option value="old">оставить самый старый</option><option value="new">оставить самый новый</option><option value="short">оставить с самым коротким путём</option><option value="long">оставить с самым длинным путём</option></select></label>
+      <button id="dupmark" disabled>Отметить</button><button id="dupclear" disabled>Снять отметки</button><button id="dupdel" class="danger" disabled>Удалить отмеченные</button><span class="meta" id="dupcnt"></span></div>
+    <div id="duplist" class="list scroll" style="margin-top:2px"></div></div></section>
   <section id="tab-trash" style="display:none"><div class="pane" style="padding:8px 0">
     <p class="meta">Корзина Яндекс.Диска (то, что удалено в облаке: из программы, с сайта или с другого устройства). Восстановление возвращает объект на прежнее место.</p>
     <div class="xtool"><button id="trBack" disabled>↑ Вверх</button><button id="trRestore" disabled>♻ Восстановить</button><button id="trPurge" disabled>Удалить навсегда</button><button id="trReload">Обновить</button><button id="trClear" class="danger">Очистить корзину…</button><button id="trMore" style="display:none">Ещё</button><span class="meta" id="trmsg"></span><label class="meta" style="display:flex;gap:8px;align-items:center;flex-basis:100%" title="Клик: все → никто → прежний выбор («–») → все. Отмечаются загруженные строки; подгруженные при прокрутке тоже, пока «Отметить все» включено"><input type="checkbox" id="trall"><b>Отметить все</b> <span id="trcnt"></span></label></div>
@@ -1537,11 +1547,13 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("cl
   $("tab-log").style.display = tab === "log" ? "" : "none";
   $("tab-set").style.display = tab === "set" ? "" : "none";
   $("tab-empty").style.display = tab === "empty" ? "" : "none";
+  $("tab-dupes").style.display = tab === "dupes" ? "" : "none";
   $("tab-trash").style.display = tab === "trash" ? "" : "none";
   $("tab-arch").style.display = tab === "arch" ? "" : "none";
   if (tab === "arch") loadArchive();
   if (tab === "trash") { loadTrash(); trImpPoll(); }
   if (tab === "empty") loadEmpty();
+  if (tab === "dupes") loadDupes();
   if (tab === "set") loadSettings();
   $("tab-acc").style.display = tab === "acc" ? "" : "none";
   if (tab === "acc") loadAccount();
@@ -1616,6 +1628,106 @@ $("emptydel").addEventListener("click", async () => {
   const bad = r.results.filter(x => !x.ok);
   $("emptymsg").textContent = "Удалено: " + (r.results.length - bad.length) + (bad.length ? ", не удалось: " + bad.map(x => x.path + " (" + x.msg + ")").join("; ") : "");
   loadEmpty();
+});
+// ---- Дубли ----
+let dupTimer = null, dupGroups = [], dupMarks = new Set(), dupShown = "";
+const DUP_SHOW = 500;                                           // групп в списке; остальное видно после удаления и повторного поиска
+try { const o = JSON.parse(localStorage.getItem("dupParams") || "{}"); if (o.min != null) $("dupmin").value = o.min; $("dupname").checked = !!o.name; $("dupsel").checked = !!o.sel; if (o.mode) $("dupmode").value = o.mode; } catch (e) {}
+function dupSave() { try { localStorage.setItem("dupParams", JSON.stringify({min: $("dupmin").value, name: $("dupname").checked, sel: $("dupsel").checked, mode: $("dupmode").value})); } catch (e) {} }
+function dupCounts() {
+  let n = 0, bytes = 0;
+  for (const g of dupGroups) for (const f of g.files) if (dupMarks.has(f.path)) { n++; bytes += g.size; }
+  $("dupcnt").textContent = n ? "Отмечено: " + n.toLocaleString("ru-RU") + ", освободится " + fmt(bytes) : "";
+  $("dupdel").disabled = !n; $("dupclear").disabled = !n; $("dupmark").disabled = !dupGroups.length;
+}
+function dupRender() {
+  const box = $("duplist"), keep = box.scrollTop;
+  const sig = dupGroups.length + ":" + (dupGroups.length ? dupGroups[0].md5 : "");
+  if (sig !== dupShown) { dupShown = sig; box.scrollTop = 0; }
+  box.innerHTML = "";
+  if (!dupGroups.length) { box.append(h("div", {class: "empty", text: "Дублей нет"})); dupCounts(); return; }
+  for (const g of dupGroups.slice(0, DUP_SHOW)) {
+    box.append(h("div", {class: "meta", style: "padding:8px 12px 2px;border-top:1px solid var(--line)",
+      text: "Копий: " + g.files.length + " по " + fmt(g.size) + ", лишнее: " + fmt(g.size * (g.files.length - 1))}));
+    for (const f of g.files) {
+      const cb = h("input", {type: "checkbox"}); cb.checked = dupMarks.has(f.path);
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          if (g.files.every(x => x.path === f.path || dupMarks.has(x.path))) { cb.checked = false; toast("В группе должна остаться хотя бы одна копия"); return; }
+          dupMarks.add(f.path);
+        } else dupMarks.delete(f.path);
+        dupCounts();
+      });
+      const link = h("a", {text: f.path, style: "cursor:pointer;word-break:break-all", title: "Показать в дереве",
+        on: {click: e => { e.preventDefault(); document.querySelector('nav.tabs button[data-t="tree"]').click(); go(parentOf(f.path)); }}});
+      box.append(h("label", {class: "row", style: "display:flex;gap:8px;padding:4px 12px;align-items:center"}, cb, link,
+        h("span", {class: "meta", style: "margin-left:auto;white-space:nowrap", text: f.modified ? fmtDate(f.modified) : ""})));
+    }
+  }
+  if (dupGroups.length > DUP_SHOW) box.append(h("div", {class: "meta", style: "padding:10px 12px", text: "Показаны первые " + DUP_SHOW + " групп из " + dupGroups.length.toLocaleString("ru-RU") + " (самые «тяжёлые»). Остальные появятся после удаления этих и повторного поиска."}));
+  box.scrollTop = keep;
+  dupCounts();
+}
+async function loadDupes() {
+  const j = await api("/api/dupes");
+  clearTimeout(dupTimer);
+  $("dupscan").disabled = j.state === "running";
+  if (j.state === "running") {
+    const g = j.progress || {};
+    $("dupmsg").textContent = "Идёт поиск: " + (g.phase || "") + (g.n ? ", просмотрено " + g.n.toLocaleString("ru-RU") : "");
+    dupTimer = setTimeout(() => { if (tab === "dupes") loadDupes(); }, 1000);
+    return;
+  }
+  if (j.state === "error") { $("dupmsg").textContent = "Ошибка: " + j.error; return; }
+  if (j.state === "done") {
+    dupGroups = j.groups || [];
+    const p = j.params || {};
+    $("dupmsg").textContent = dupGroups.length
+      ? "Групп: " + j.total_groups.toLocaleString("ru-RU") + ", файлов: " + dupGroups.reduce((a, g) => a + g.files.length, 0).toLocaleString("ru-RU") + ", лишнее место: " + fmt(j.wasted) + (p.min_mb != null ? " (от " + p.min_mb + " МБ" + (p.same_name ? ", одно имя" : "") + (p.only_selected ? ", только выбранные" : "") + ")" : "")
+      : "Дублей не найдено";
+    const alive = new Set(dupGroups.flatMap(g => g.files.map(f => f.path)));
+    dupMarks = new Set([...dupMarks].filter(x => alive.has(x)));
+  }
+  dupRender();
+}
+$("dupscan").addEventListener("click", async () => {
+  dupSave(); dupMarks = new Set(); dupGroups = []; dupShown = "";
+  await api("/api/dupes/scan", {min_mb: parseFloat($("dupmin").value) || 0, same_name: $("dupname").checked, only_selected: $("dupsel").checked});
+  loadDupes();
+});
+$("dupmode").addEventListener("change", dupSave);
+$("dupmark").addEventListener("click", () => {
+  dupSave(); dupMarks = new Set();
+  const mode = $("dupmode").value;
+  for (const g of dupGroups.slice(0, DUP_SHOW)) {
+    const fs = g.files.slice();
+    const key = f => mode === "short" || mode === "long" ? f.path.length : (f.modified || "");
+    fs.sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : (a.path < b.path ? -1 : 1));
+    const keepOne = (mode === "old" || mode === "short") ? fs[0] : fs[fs.length - 1];
+    for (const f of g.files) if (f !== keepOne) dupMarks.add(f.path);
+  }
+  dupRender();
+});
+$("dupclear").addEventListener("click", () => { dupMarks = new Set(); dupRender(); });
+$("dupdel").addEventListener("click", async () => {
+  const groups = [];
+  for (const g of dupGroups) {
+    const del = g.files.filter(f => dupMarks.has(f.path)).map(f => f.path);
+    if (!del.length) continue;
+    groups.push({md5: g.md5, size: g.size, keep: g.files.filter(f => !dupMarks.has(f.path)).map(f => f.path), delete: del});
+  }
+  const n = groups.reduce((a, g) => a + g.delete.length, 0);
+  if (!n || !confirm("Удалить копий: " + n.toLocaleString("ru-RU") + "?\nВ облаке они уйдут в корзину Диска, на устройстве — в архив. В каждой группе остаётся хотя бы одна копия.")) return;
+  $("dupdel").disabled = true;
+  let ok = 0, bad = [];
+  for (let i = 0; i < groups.length; i += 25) {
+    $("dupmsg").textContent = "Удаляю… " + Math.min(i + 25, groups.length) + " из " + groups.length + " групп";
+    let r; try { r = await api("/api/dupes/delete", {groups: groups.slice(i, i + 25)}); } catch (e) { bad.push(e.message); break; }
+    for (const x of r.results) { if (x.ok) ok++; else bad.push(x.path + " (" + x.msg + ")"); }
+  }
+  dupMarks = new Set();
+  await loadDupes();
+  $("dupmsg").textContent = "Удалено: " + ok + (bad.length ? ", не удалось: " + bad.length + ". " + bad.slice(0, 3).join("; ") + (bad.length > 3 ? "…" : "") : "");
 });
 // шапка, вкладки и панель кнопок остаются на месте при прокрутке списка: считаем высоты для sticky
 (function () {                                           // ширина полосы прокрутки: шапка колонок сдвигается на неё, чтобы колонки совпадали со строками

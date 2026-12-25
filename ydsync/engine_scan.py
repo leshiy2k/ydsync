@@ -26,12 +26,23 @@ class ScanMixin(_Base):
         rows = []
         if paths:
             self.rules_dirty = True
+        gone = set(paths)
+        twins = []
         for p in paths:
             self.ev("удалён в облаке", p)
-            rows += self.db.local_in_subtree(p)
+            t = self.twin_survivor(p, gone)
+            if t:
+                # на диске этим файлом пользуется оставшаяся запись облака (отличается только регистром): файл не удаляем
+                self.db.local_del(p)
+                twins.append(t)
+                rows += [r for r in self.db.local_in_subtree(p) if r["path"] != p]
+            else:
+                rows += self.db.local_in_subtree(p)
             self.db.del_subtree(p)
             self.db.dlq_del_subtree(p)
             self.db.fail_del_subtree(p)
+        for t in twins:
+            self.adopt_twin_name(t)
         self.drop_rules_now(paths)
         policy = self.cfg["on_remote_delete"]
         if policy == "delete" and len(rows) > self.cfg["max_delete"] and not self.dry:

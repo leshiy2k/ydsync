@@ -149,6 +149,7 @@ class Uploader:
     def run(self, dirs=None):
         """dirs=None: полный обход зеркала; иначе точечная проверка перечисленных папок облака."""
         with self.run_lock:
+            prev = self.running               # цикл мог поднять флаг заранее (чтобы скачивание не воскресило удалённое)
             self.running = True
             try:
                 self._run(dirs)
@@ -158,7 +159,7 @@ class Uploader:
                     self.last_scan = 0.0
                 log.info("обход для выгрузки прерван, начну заново в следующем цикле")
             finally:
-                self.running = False
+                self.running = prev
 
     def _run(self, dirs=None):
         eng, cfg = self.eng, self.eng.cfg
