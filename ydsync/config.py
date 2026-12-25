@@ -75,7 +75,9 @@ DEFAULTS = {
     # выгрузка на Диск (двусторонняя синхронизация); по умолчанию выключена
     "upload_enabled": False,
     "upload_empty_dirs": False,
-    "update_check": True,             # раз в сутки смотреть, не вышла ли новая версия
+    "update_check": True,             # периодически смотреть, не вышла ли новая версия
+    "update_check_minutes": 1440,     # как часто проверять (минимум 10: у GitHub лимит запросов без входа)
+    "update_auto": False,             # ставить найденное обновление само (Docker через Portainer, Windows, macOS)
     "update_webhook": "",             # Docker: адрес вебхука стека в Portainer (Business Edition) для кнопки «Обновить»
     "update_portainer_url": "",       # Docker, Portainer CE: адрес Portainer (https://nas:9443), токен доступа и имя стека
     "update_portainer_token": "",
@@ -184,8 +186,13 @@ EDITABLE = [
     ("fail_attempts", "int:1:20", "Попыток скачать файл до пометки ❌", False,
      "После этого файл пробуется раз в сутки (или вручную: «Повторить скачивание»)."),
     ("fail_retry_hours", "int:1:720", "Повтор неудавшихся файлов раз в, ч", False, ""),
-    ("update_check", "bool", "Проверять обновления раз в сутки", False,
-     "Смотрит последний выпуск на GitHub; без установки без твоего нажатия."),
+    ("update_check", "bool", "Проверять обновления", False,
+     "Смотрит последний выпуск на GitHub. Без галки «Ставить обновления автоматически» ничего не ставит без твоего нажатия."),
+    ("update_check_minutes", "int:10:10080", "Как часто проверять обновления, мин", False,
+     "По умолчанию 1440 (раз в сутки). Минимум 10. Действует сразу, без перезапуска."),
+    ("update_auto", "bool", "Ставить обновления автоматически", False,
+     "Docker (через Portainer, настройки ниже), Windows и macOS: найденная новая версия ставится сама, демон перезапускается. "
+     "Контрольная сумма файла проверяется; не больше 3 попыток на версию. Для deb и rpm нужен пароль администратора, поэтому там только уведомление."),
     ("update_webhook", "str", "Docker: вебхук стека Portainer (Business) для обновления", False,
      "Только Portainer Business: Stacks → ydsync → Editor → Create a stack webhook. Для Community вместо этого заполни три поля ниже."),
     ("update_portainer_url", "str", "Docker: адрес Portainer для обновления", False,

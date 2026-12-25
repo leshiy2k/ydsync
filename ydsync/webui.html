@@ -378,6 +378,8 @@ async function refreshStatus() {
     if (up.busy) bn.append("Обновление: " + up.busy + "…");
     else {
       bn.append(up.available ? "Вышла версия " + up.latest + " (у вас " + up.current + "). " : "");
+      if (up.available && up.auto && up.auto_ok && up.can_install) bn.append("Автообновление включено: поставлю сама. ");
+      else if (up.available && up.auto && !up.auto_ok) bn.append("Автообновление для этой установки недоступно (нужен пароль администратора). ");
       if (up.msg) bn.append(up.msg + ". ");
       if (up.cmd) { const c = h("code", {text: up.cmd}); bn.append(c, " "); }
       if (up.available && up.can_install) bn.append(h("button", {class: "pri", text: "Обновить", on: {click: async () => {

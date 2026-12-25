@@ -60,6 +60,75 @@ class TestUpdater(unittest.TestCase):
         u2 = U.Updater({}, u.db)
         self.assertEqual(u2.state["latest"], "9.9.9")                # состояние пережило перезапуск
 
+    def _ready(self, kind="windows", digest="sha256:" + "0" * 64, **cfg):
+        u = self.mk(update_auto=True, **cfg)
+        u.state.update(latest="9.9.9", checked=1.0, error="",
+                       asset={"name": "x", "browser_download_url": "https://e/x", "size": 3, "digest": digest})
+        calls = []
+        u.install = lambda: (calls.append(1), (True, "ok"))[1]
+        patch = mock.patch.object(U, "install_kind", lambda: kind)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return u, calls
+
+    def test_interval_is_configurable_and_has_floor(self):
+        u = self.mk(update_check_minutes=60)
+        n = []
+        u.check = lambda: n.append(1)
+        u.state["checked"] = 10000.0
+        u.tick(now=10000.0 + 59 * 60)
+        self.assertEqual(n, [])                                    # час ещё не прошёл
+        u.tick(now=10000.0 + 61 * 60)
+        self.assertEqual(n, [1])
+        self.assertEqual(self.mk(update_check_minutes=1).interval(), 600)          # меньше 10 минут нельзя
+        self.assertEqual(self.mk().interval(), 86400)                              # по умолчанию сутки
+        off = self.mk(update_check=False)
+        off.check = lambda: n.append(2)
+        off.tick(now=1e12)
+        self.assertEqual(n, [1])                                                   # проверка выключена
+
+    def test_check_retried_sooner_after_error(self):
+        u = self.mk(update_check_minutes=1440)
+        n = []
+        u.check = lambda: n.append(1)
+        u.state.update(checked=1000.0, error="нет сети")
+        u.tick(now=1000.0 + 1700)
+        self.assertEqual(n, [])
+        u.tick(now=1000.0 + 1800)
+        self.assertEqual(n, [1])                                                   # после ошибки через 30 минут, а не сутки
+
+    def test_auto_install_conditions_and_retry_limits(self):
+        u, calls = self._ready("windows")
+        B = 1.7e9
+        with mock.patch.object(U, "__version__", "0.1.0"):
+            self.assertTrue(u.auto_install(now=B))
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(u.auto_install(now=B + 3600))                    # пауза 6 часов между попытками
+            self.assertTrue(u.auto_install(now=B + 6 * 3600 + 1))
+            self.assertTrue(u.auto_install(now=B + 12 * 3600 + 2))
+            self.assertFalse(u.auto_install(now=B + 24 * 3600))               # третья попытка последняя
+            self.assertEqual(len(calls), 3)
+            self.assertIn("9.9.9", json.loads(u.db.m["update_auto_state"]))        # переживёт перезапуск
+
+            v, c = self._ready("windows", digest="")
+            self.assertFalse(v.auto_install(now=1e9))                              # без контрольной суммы сам не ставит
+            d, c = self._ready("deb")
+            self.assertFalse(d.auto_install(now=1e9))                              # для пакетов нужен пароль администратора
+            off, c = self._ready("macos")
+            off.cfg["update_auto"] = False
+            self.assertFalse(off.auto_install(now=1e9))
+            g, c = self._ready("windows")
+            g.auto_guard = lambda: False
+            self.assertFalse(g.auto_install(now=1e9))                              # идёт перенос зеркала
+            self.assertEqual(c, [])
+
+    def test_auto_docker_needs_portainer(self):
+        u, calls = self._ready("docker")
+        with mock.patch.object(U, "__version__", "0.1.0"):
+            self.assertFalse(u.auto_install(now=1e9))                              # Portainer не настроен
+            u.cfg.update(update_portainer_url="https://nas:9443", update_portainer_token="t")
+            self.assertTrue(u.auto_install(now=1e9))                               # контрольная сумма для Docker не нужна
+
     def test_check_error_keeps_old_state(self):
         u = self.mk()
         with mock.patch.object(U, "_get", side_effect=OSError("нет сети")):

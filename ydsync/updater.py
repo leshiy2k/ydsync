@@ -1,6 +1,7 @@
 """Проверка и установка обновлений.
 
-Раз в сутки (и по кнопке) читает последний выпуск на GitHub. Установка зависит от того, как поставлен ydsync:
+Раз в update_check_minutes минут (по умолчанию сутки) и по кнопке читает последний выпуск на GitHub.
+С update_auto найденное обновление ставится само (Docker, Windows, macOS). Установка зависит от того, как поставлен ydsync:
 - Windows (установщик): скачивает ydsync-<версия>-windows-setup.exe и запускает его тихо, он сам заменяет файлы и перезапускает демон;
 - Linux (deb, rpm): скачивает пакет и ставит через pkexec (запрос пароля администратора в графическом сеансе);
   не вышло — показывает команду для терминала;
@@ -28,6 +29,9 @@ REPO = "leshiy2k/ydsync"
 API = "https://api.github.com/repos/%s/releases/latest" % REPO
 PAGE = "https://github.com/%s/releases" % REPO
 DAY = 24 * 3600
+AUTO_KINDS = ("docker", "windows", "macos")      # deb и rpm просят пароль администратора: без человека не поставить
+AUTO_RETRY = 6 * 3600                            # пауза между автоматическими попытками одной версии
+AUTO_TRIES = 3                                   # и их число: сломанный установщик не должен крутиться вечно
 
 
 def parse_version(v):
@@ -92,6 +96,11 @@ class Updater:
         self.busy = ""          # что делаем сейчас (для интерфейса)
         self.msg = ""           # последнее сообщение об установке
         self.cmd = ""           # команда для ручной установки, если автоматически не вышло
+        self.auto_guard = lambda: True      # False: сейчас обновляться нельзя (например, идёт перенос папки зеркала)
+        try:
+            self.auto_state = json.loads(self.db.meta_get("update_auto_state") or "{}")   # версия -> {"n": попыток, "t": когда}
+        except Exception:
+            self.auto_state = {}
         try:
             raw = self.db.meta_get("update_state")
             if raw:
@@ -134,6 +143,8 @@ class Updater:
                 "can_install": bool(can), "asset": (s.get("asset") or {}).get("name"),
                 "dl_url": (s.get("asset") or {}).get("browser_download_url") if kind == "macos" else "",
                 "busy": self.busy, "msg": self.msg, "cmd": self.cmd,
+                "auto": bool(self.cfg.get("update_auto")), "auto_ok": kind in AUTO_KINDS,
+                "interval_min": self.interval() // 60,
                 "webhook_set": bool(self.cfg.get("update_webhook") or self._portainer_ok())}
 
     def _portainer_ok(self):
@@ -181,14 +192,62 @@ class Updater:
                 raise
             log.info("Portainer: связь оборвалась при пересоздании стека (%s), это нормально", e)
 
+    def interval(self):
+        """Секунд между проверками: update_check_minutes, но не чаще раза в 10 минут."""
+        try:
+            m = int(self.cfg.get("update_check_minutes") or 1440)
+        except (TypeError, ValueError):
+            m = 1440
+        return max(10, m) * 60
+
+    def tick(self, now=None):
+        """Один шаг фонового потока: проверить, если подошёл срок (после ошибки сети повтор раньше), затем при update_auto поставить."""
+        now = now or time.time()
+        if self.cfg.get("update_check", True):
+            wait = min(self.interval(), 1800) if self.state.get("error") else self.interval()
+            if now - float(self.state.get("checked") or 0) >= wait - 5:
+                self.check()
+        self.auto_install(now)
+
+    def auto_install(self, now=None):
+        """update_auto: ставит найденную версию сама. Только Docker, Windows, macOS; файл обязан иметь контрольную сумму;
+        не больше AUTO_TRIES попыток на версию с паузой AUTO_RETRY; не во время переноса зеркала."""
+        now = now or time.time()
+        if not self.cfg.get("update_auto") or self.busy:
+            return False
+        v = self.view()
+        if not (v["available"] and v["can_install"] and v["kind"] in AUTO_KINDS):
+            return False
+        if v["kind"] != "docker" and not str(((self.state.get("asset") or {}).get("digest")) or "").startswith("sha256:"):
+            log.warning("автообновление: у файла %s нет контрольной суммы, сам не ставлю (кнопка «Обновить» работает)", v["asset"])
+            return False
+        if not self.auto_guard():
+            return False
+        rec = self.auto_state.get(v["latest"]) or {"n": 0, "t": 0}
+        if rec["n"] >= AUTO_TRIES or now - rec["t"] < AUTO_RETRY:
+            return False
+        self.auto_state = {v["latest"]: {"n": rec["n"] + 1, "t": now}}       # старые версии не копим
+        try:
+            self.db.meta_set("update_auto_state", json.dumps(self.auto_state))
+        except Exception:
+            pass
+        log.info("автообновление: %s → %s (попытка %d из %d)", __version__, v["latest"], rec["n"] + 1, AUTO_TRIES)
+        ok, msg = self.install()
+        if not ok:
+            log.warning("автообновление: %s", msg)
+        return ok
+
     def loop(self):
-        """Фоновый поток: первая проверка через минуту после запуска, дальше раз в сутки."""
+        """Фоновый поток: первая проверка через минуту после запуска, дальше раз в минуту смотрит, не подошёл ли срок
+        (интервал и галки читаются из настроек на ходу, перезапуск не нужен)."""
         if self._stop.wait(60):
             return
         while not self._stop.is_set():
-            if self.cfg.get("update_check", True) and time.time() - float(self.state.get("checked") or 0) > DAY - 600:
-                self.check()
-            if self._stop.wait(3600):
+            try:
+                self.tick()
+            except Exception:
+                log.exception("обновление")
+            if self._stop.wait(60):
                 return
 
     def start(self):

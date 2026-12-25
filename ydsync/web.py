@@ -116,6 +116,8 @@ class App:
         self._who = (0.0, "", None)
         self.restart_fn = lambda: autostart.restart_self()      # systemd / docker / launchd / WinSW перезапустят сами, в Windows без службы запускаем новый процесс
         self.upd = Updater(cfg, db, restart=lambda: self.restart_fn())
+        # автообновление не перебивает перенос папки зеркала
+        self.upd.auto_guard = lambda: not (self.eng.move_state and self.eng.move_state.get("state") == "running")
         self.config_path = cfg.get("_path") or cfgmod.default_config_path()
 
     # ---------- содержимое папки ----------
@@ -816,7 +818,7 @@ class App:
         ("Выгрузка на Диск", ("upload_enabled", "upload_instant", "upload_empty_dirs", "upload_resume", "max_upload",
                               "max_upload_delete", "trash_poll_minutes")),
         ("Вход в Яндекс", ("oauth_use_secret",)),
-        ("Обновление", ("update_check",)),
+        ("Обновление", ("update_check", "update_check_minutes", "update_auto")),
         ("Обновление через Portainer (Docker)", ("update_portainer_url", "update_portainer_token", "update_portainer_stack",
                                                  "update_portainer_ca", "update_portainer_insecure", "update_webhook")),
         ("Веб-интерфейс", ("web_host", "web_port", "web_user", "web_password")),
