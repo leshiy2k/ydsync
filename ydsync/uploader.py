@@ -26,7 +26,8 @@ RESUME_MIN = 32 << 20           # меньшие файлы после обры�
 RESUME_MARGIN = 16 << 20        # сколько отступить от «отправлено» (часть ушла в буферы и не дошла до сервера)
 
 SKIP_NAMES = {".ds_store", "thumbs.db", "desktop.ini", "lost+found", "#recycle", "#snapshot", ".trash",
-              ".sync"}                  # .sync: служебная папка родного клиента Яндекс Диска
+              ".sync",                 # .sync: служебная папка родного клиента Яндекс Диска
+              ".dropbox.attr", ".localized"}   # служебные файлы Dropbox и macOS
 
 
 def md5_file(path):
@@ -601,7 +602,7 @@ class Uploader:
                     if meta is None:
                         meta = eng.api.meta(p)
                     # изменён и там, и там: побеждает более новый, проигравший остаётся копией рядом
-                    if self.local_newer(lp, meta) and self.keep_cloud_copy(p, meta):
+                    if self.newer_wins(lp, meta) and self.keep_cloud_copy(p, meta):
                         jobs.append((p, lp, True, False))
                         continue
                 if not cloud_same:                           # облако новее (или неясно): облако остаётся, наша версия рядом
@@ -612,6 +613,7 @@ class Uploader:
                                 p, os.path.basename(c))
                     eng.ev("конфликт", p, "локальная версия: " + os.path.basename(c))
                     cp = posixpath.join(posixpath.dirname(p), os.path.basename(c))
+                    sel_of[cp] = cp                          # копия остаётся под наблюдением, иначе очистка уберёт её с диска
                     jobs.append((cp, c, False, False))
                     continue
                 jobs.append((p, lp, True, False))
@@ -639,6 +641,10 @@ class Uploader:
                     log.error("выгрузка: %s", e)
         if autosel:                                          # выгруженное остаётся под наблюдением
             eng.sel.add_includes(autosel)
+
+    def newer_wins(self, lp, meta):
+        """Правило conflict_rule=newer и файл на устройстве новее облачного."""
+        return self.eng.cfg.get("conflict_rule", "newer") == "newer" and self.local_newer(lp, meta)
 
     @staticmethod
     def local_newer(lp, meta):
@@ -791,6 +797,11 @@ class Uploader:
             eng.db.node_put_now((p, posixpath.dirname(p) or "/", "file", md5, meta.get("size"), meta.get("modified")))
             eng.db.local_put(p, md5, st.st_size, st.st_mtime)
             log.info("файл уже есть в облаке и совпадает: беру под синхронизацию %s", p)
+            return p
+        if meta and self.newer_wins(lp, meta) and self.keep_cloud_copy(p, meta):
+            # общей версии нет, но файл на устройстве заметно новее облачного: заменяем, облачная версия остаётся копией
+            if not self._upload_one(p, lp, True):
+                return False
             return p
         c = conflict_name(lp)
         os.replace(lp, c)

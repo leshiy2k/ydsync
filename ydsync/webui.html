@@ -327,6 +327,7 @@ async function refreshStatus() {
   let s;
   try { s = await api("/api/status"); } catch (e) { if (!window.restarting) $("phase").textContent = "нет связи с демоном"; return; }
   if (window.restarting) return;
+  window.onUnselect = s.on_unselect;
   if (window.pageBoot === undefined) window.pageBoot = s.boot;
   $("ver").textContent = s.version ? "v" + s.version : "";
   // страница, открытая до обновления, содержит старый скрипт: после перезапуска демона на новой версии перечитываем её сами
@@ -931,7 +932,11 @@ async function setSync(es, want) {
   if (!want) {
     let n = 0, b = 0;
     for (const e of es) { n += e.type === "dir" ? (e.local_files || 0) : (e.downloaded ? 1 : 0); b += e.type === "dir" ? (e.local_bytes || 0) : (e.downloaded ? e.size : 0); }
-    if (n && !confirm("Оставить только в облаке (" + es.length + ")?\nС устройства будут удалены скачанные файлы: " + n + " (" + fmt(b) + "). В облаке они останутся.\n(Закреплённые 📌 останутся.)")) return;
+    const pol = window.onUnselect;
+    const what = pol === "keep" ? "Выбор будет снят, а скачанные файлы (" + n + ", " + fmt(b) + ") останутся на устройстве: в настройках «Если сняли галочку» выбрано «оставить». В облаке они тоже останутся."
+      : pol === "archive" ? "Скачанные файлы (" + n + ", " + fmt(b) + ") будут перенесены в архив. В облаке они останутся."
+      : "С устройства будут удалены скачанные файлы: " + n + " (" + fmt(b) + "). В облаке они останутся.";
+    if (n && !confirm("Оставить только в облаке (" + es.length + ")?\n" + what + "\n(Закреплённые 📌 останутся.)")) return;
   }
   for (const e of es) { try { await api("/api/select", {path: e.path, selected: want}); } catch (x) { alert(x.message); break; } }
   await reload();

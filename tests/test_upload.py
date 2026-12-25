@@ -231,6 +231,35 @@ class TestPartialFolder(Up):
         self.assertEqual(self.fake.files["/a/" + confl[0]], b"local-y")
         self.assertIn("+ /a/" + confl[0], open(self.sel_path).read())
 
+    def test_same_name_untracked_local_newer_replaces_cloud_and_keeps_copy(self):
+        """Файла нет в базе выгрузки (общей версии нет), но на устройстве он новее облачного: заменяем, облачный остаётся копией."""
+        self.write("/a/y.txt", b"local-y-newer", mtime=time.time() + 100)
+        self.cycle(2)
+        self.assertEqual(self.fake.files["/a/y.txt"], b"local-y-newer")
+        copies = [p for p in self.fake.files if "облако до замены" in p]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(self.fake.files[copies[0]], b"yyy")
+        self.assertEqual([n for n in os.listdir(os.path.join(self.m, "a")) if "конфликт" in n], [])
+        self.assertIn("+ /a/y.txt", open(self.sel_path).read())
+        self.assertEqual(open(self.lp("/a/y.txt"), "rb").read(), b"local-y-newer")
+
+    def test_conflict_rule_both_keeps_both_even_if_local_newer(self):
+        self.cfg["conflict_rule"] = "both"
+        self.write("/a/y.txt", b"local-y-newer", mtime=time.time() + 100)
+        self.cycle(2)
+        self.assertEqual(self.fake.files["/a/y.txt"], b"yyy")
+        confl = [n for n in os.listdir(os.path.join(self.m, "a")) if "конфликт" in n]
+        self.assertEqual(len(confl), 1)
+        self.assertEqual([p for p in self.fake.files if "облако до замены" in p], [])
+
+    def test_conflict_rule_both_for_tracked_file(self):
+        self.cfg["conflict_rule"] = "both"
+        self.write("/a/x.txt", b"nas-newer", mtime=time.time() + 100)
+        self.fake.put("/a/x.txt", b"cloud-older")
+        self.cycle(2)
+        self.assertEqual(open(self.lp("/a/x.txt"), "rb").read(), b"cloud-older")
+        self.assertEqual(len([n for n in os.listdir(os.path.join(self.m, "a")) if "конфликт" in n]), 1)
+
     def test_same_file_already_in_cloud_is_adopted_and_selected(self):
         self.write("/a/y.txt", b"yyy")                                    # тот же файл, что в облаке, но не выбран
         self.cycle(2)
@@ -288,6 +317,7 @@ class TestPartialFolder(Up):
         self.assertIn("/a/ok.txt", self.fake.files)
 
     def test_new_file_inside_known_unselected_cloud_folder(self):
+        self.fake.mtime = "2099-01-01T00:00:00+00:00"          # облачная версия новее, поэтому чужое содержимое не затирается
         self.fake.put("/other/o.txt", b"o")                 # папка есть в облаке, не выбрана
         self.cycle()
         self.write("/other/mine.txt", b"mine")
@@ -1783,6 +1813,7 @@ class TestArchiveBrowser(Up):
 
 class TestAdoptCopiedFolder(Up):
     def test_same_files_with_other_mtime_are_adopted_not_uploaded(self):
+        self.fake.mtime = "2099-01-01T00:00:00+00:00"          # облачная версия новее, поэтому чужое содержимое не затирается
         for i in range(4):
             self.fake.put("/photos/p%d.jpg" % i, b"photo-%d" % i)
         self.fake.put("/photos/diff.jpg", b"cloud-version")
