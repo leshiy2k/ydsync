@@ -260,6 +260,24 @@ class TestPartialFolder(Up):
         self.assertEqual(open(self.lp("/a/x.txt"), "rb").read(), b"cloud-older")
         self.assertEqual(len([n for n in os.listdir(os.path.join(self.m, "a")) if "конфликт" in n]), 1)
 
+    def test_uploaded_files_are_selected_during_batch_not_at_its_end(self):
+        """Выгруженное берётся под наблюдение сразу, а не после всей пачки (иначе значки папок врут, а очистка видит файл невыбранным)."""
+        self.cfg["upload_workers"] = 1
+        for i in range(3):
+            self.write("/fresh/f%d.txt" % i, b"data-%d" % i)
+        seen = []
+        real = self.eng.up._upload_one
+
+        def spy(p, lp, overwrite, partial=False):
+            if len(seen) == 2:                                   # третий файл пачки: первые два уже выгружены
+                time.sleep(0.5)                                  # главный поток успевает разобрать их результаты
+            seen.append(self.eng.sel.selected("/fresh"))
+            return real(p, lp, overwrite, partial)
+        self.eng.up._upload_one = spy
+        self.cycle(2)
+        self.assertEqual(len(seen), 3)
+        self.assertTrue(seen[2], seen)
+
     def test_same_file_already_in_cloud_is_adopted_and_selected(self):
         self.write("/a/y.txt", b"yyy")                                    # тот же файл, что в облаке, но не выбран
         self.cycle(2)

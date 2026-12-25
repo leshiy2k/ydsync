@@ -625,10 +625,10 @@ class Uploader:
             for f in cf.as_completed(futs):
                 try:
                     r = f.result()
-                    if isinstance(r, str):
-                        autosel.add(r)
-                    elif r and futs[f] in sel_of:
-                        autosel.add(sel_of[futs[f]])
+                    got = r if isinstance(r, str) else (sel_of[futs[f]] if r and futs[f] in sel_of else None)
+                    if got:
+                        autosel.add(got)
+                        eng.sel.add_includes([got])        # сразу, а не в конце пачки: на долгой пачке значки папок и очистка видят выгруженное
                 except ApiError as e:
                     self.errors += 1
                     eng.errors += 1
