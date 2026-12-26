@@ -28,5 +28,27 @@ class TestDaemonMarker(unittest.TestCase):
             self.assertNotIn("без чистой остановки", "\n".join(cm.output))
 
 
+class TestGracefulTerm(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "SIGTERM-обработчик только для POSIX")
+    def test_sigterm_handler_exits_cleanly(self):
+        import signal
+        from unittest import mock
+        old = signal.getsignal(signal.SIGTERM)
+        try:
+            cli._graceful_term(logging.getLogger("ydsync"))
+            h = signal.getsignal(signal.SIGTERM)
+            self.assertTrue(callable(h) and h is not old)
+            with mock.patch.object(cli, "_HARD_EXIT") as hard, \
+                    self.assertLogs("ydsync", level="INFO") as lg, self.assertRaises(SystemExit) as cm:
+                h(signal.SIGTERM, None)
+            self.assertEqual(cm.exception.code, 0)
+            self.assertIn("получен сигнал остановки", "\n".join(lg.output))
+            for t in cli._TERM_TIMER:
+                t.cancel()                                # иначе через 8 с настоящий os._exit убил бы сам pytest
+            hard.assert_not_called()                      # страховочный таймер ещё не сработал (8 с)
+        finally:
+            signal.signal(signal.SIGTERM, old)
+
+
 if __name__ == "__main__":
     unittest.main()

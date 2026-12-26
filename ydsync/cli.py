@@ -75,6 +75,31 @@ def _daemon_marker(cfg):
         except OSError:
             pass
     atexit.register(_bye)
+    if os.name != "nt":
+        _graceful_term(log)
+
+
+_HARD_EXIT = os._exit
+_TERM_TIMER: list = []
+
+
+def _graceful_term(log):
+    """SIGTERM (docker stop, systemd stop, обновление контейнера) завершает демон штатно. В Docker демон — PID 1,
+    а у PID 1 без обработчика SIGTERM игнорируется: контейнер ждал 10 секунд и убивался, а в журнале это выглядело как обрыв."""
+    import signal
+    import threading
+
+    def _term(signum, _frame):
+        log.info("получен сигнал остановки (%d), завершаюсь", signum)
+        t = threading.Timer(8.0, lambda: _HARD_EXIT(0))      # если выход застрянет (поток не отпускает), не держим docker stop
+        t.daemon = True
+        t.start()
+        _TERM_TIMER.append(t)
+        sys.exit(0)
+    try:
+        signal.signal(signal.SIGTERM, _term)
+    except (ValueError, OSError):
+        pass                                               # не главный поток
 
 
 def build(args, need_api=True, dry=False):
