@@ -335,7 +335,8 @@ class Updater:
             path = self._download(asset)
             if kind == "windows":
                 self.busy = "запускаю установщик"
-                args = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS"]
+                args = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS",
+                        "/LOG=" + os.path.join(tempfile.gettempdir(), "ydsync-update.log")]
                 flags = 0x00000008 | 0x00000200            # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
                 try:
                     subprocess.Popen(args, creationflags=flags | 0x01000000, close_fds=True)   # + CREATE_BREAKAWAY_FROM_JOB

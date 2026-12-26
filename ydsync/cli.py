@@ -46,6 +46,37 @@ def setup_file_log(cfg):
     return h
 
 
+def _daemon_marker(cfg):
+    """Пишет в журнал версию и PID при старте и, если прошлый запуск оборвался без чистого завершения
+    (процесс убили, питание, сбой), говорит об этом. Файл daemon.run удаляется при нормальном выходе."""
+    import atexit
+    from . import __version__
+    log = logging.getLogger("ydsync")
+    path = os.path.join(cfg["state_dir"], "daemon.run")
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = f.read().strip()
+    except OSError:
+        old = ""
+    if old:
+        log.warning("прошлый запуск (%s) завершился без чистой остановки: процесс убит или оборван", old)
+    me = "версия %s, PID %d, с %s" % (__version__, os.getpid(), time.strftime("%Y-%m-%d %H:%M:%S"))
+    log.info("демон запущен: %s", me)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(me)
+    except OSError:
+        return
+
+    def _bye():
+        log.info("демон остановлен штатно (PID %d)", os.getpid())
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    atexit.register(_bye)
+
+
 def build(args, need_api=True, dry=False):
     cfg = cfgmod.load(args.config)
     logging.basicConfig(level=getattr(logging, str(cfg["log_level"]).upper(), logging.INFO),
@@ -208,6 +239,7 @@ def main(argv=None):
         return 0 if ok else 1
     if args.cmd == "daemon":
         setup_file_log(cfg)
+        _daemon_marker(cfg)
         try:                                    # диагностика: docker kill -s USR1 ydsync -> стеки всех потоков в лог
             import faulthandler
             import signal

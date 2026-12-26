@@ -36,7 +36,7 @@ class DownloadMixin(_Base):
             return
         self.dl_feed = True
         self._arch_idx = None
-        self.dl_pos = 0
+        self.dl_pos = -(1 << 62)                              # rowid ниже нуля бывают у файлов, переставленных вперёд
         self.dlq_lock = threading.Lock()
         self.dl_stop = threading.Event()
         self.dl_rep = threading.Event()
@@ -172,6 +172,21 @@ class DownloadMixin(_Base):
         """True, если файл сейчас отдыхает после неудач (повтор ещё не подошёл)."""
         f = self.db.fail_get(p)
         return bool(f and f["nxt"] > time.time())
+
+    def dl_front(self, paths):
+        """Файлы из очереди скачивания: качать в первую очередь. Возвращает, сколько файлов передвинуто."""
+        lock = getattr(self, "dlq_lock", None)
+        paths = list(paths)
+        if lock is None:
+            low = self.db.dlq_front(paths)
+        else:
+            with lock:
+                low = self.db.dlq_front(paths)
+                if low and self.dl_pos >= low:
+                    self.dl_pos = low - 1
+        if low:
+            self.ensure_workers()
+        return len([p for p in paths if self.db.dlq_has(p)]) if low else 0
 
     def retry_failed(self, p):
         """Ручной повтор: снимаем пометки в поддереве p и возвращаем файлы в очередь."""

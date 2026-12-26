@@ -232,6 +232,12 @@ class App:
                  for r in self.db.dlq_list(limit)]
         return {"files": files, "bytes": size, "truncated": files > len(items), "items": items}
 
+    def dl_front(self, paths):
+        paths = [norm(p) for p in paths][:2000]
+        n = self.eng.dl_front(paths)
+        log.info("веб: в очереди скачивания вперёд: %d из %d", n, len(paths))
+        return {"moved": n}
+
     def noup_list(self, limit=20000):
         """Файлы, которые не выгружаются в облако (отмечены «не выгружать» или оставлены на устройстве после удаления в облаке)."""
         rows = self.eng.db.noup_list(limit)
@@ -1667,6 +1673,8 @@ def make_handler(app, user, password):
                 body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
                 if path == "/api/select":
                     app.select(body["path"], body["selected"])
+                elif path == "/api/dlq/front":
+                    return self._send(200, app.dl_front(body["paths"]))
                 elif path == "/api/pin":
                     app.pin(body["path"], body["pinned"])
                 elif path == "/api/rescan":

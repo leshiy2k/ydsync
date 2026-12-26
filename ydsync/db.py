@@ -424,6 +424,16 @@ class DB:
         lo, hi = sub_range(p)
         self.x("DELETE FROM dlq WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
 
+    def dlq_front(self, paths) -> int:
+        """Ставит указанные файлы очереди в её начало (в заданном порядке). Возвращает наименьший новый rowid (0, если нечего)."""
+        low = int(self.qr("SELECT COALESCE(MIN(rowid),1) m FROM dlq", fresh=False)[0]["m"])
+        rows = [p for p in paths if self.dlq_has(p)]
+        if not rows:
+            return 0
+        start = min(low, 1) - len(rows)
+        self.many("UPDATE dlq SET rowid=? WHERE path=?", [(start + i, p) for i, p in enumerate(rows)])
+        return start
+
     def dlq_list(self, limit: int = 3000):
         """Очередь скачивания по порядку, с данными о неудачных попытках (если были)."""
         return self.q("SELECT d.path path, d.size size, d.modified modified, f.n n, f.nxt nxt, f.err err FROM dlq d "

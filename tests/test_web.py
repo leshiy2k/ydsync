@@ -809,6 +809,36 @@ class TestThreadsDump(TestWeb):
         self.assertGreater(j["items"][1]["wait"], 7000)
 
 
+class TestDownloadQueueFront(TestWeb):
+    def _fill(self):
+        self.db.dlq_add([("/a/f%d.bin" % i, "m%d" % i, 10 + i, "2026-12-01T00:00:00+00:00") for i in range(5)])
+
+    def test_front_moves_files_to_head_in_given_order(self):
+        self._fill()
+        r = self.post("/api/dlq/front", {"paths": ["/a/f3.bin", "/a/f4.bin", "/a/nothing.bin"]})
+        self.assertEqual(r["moved"], 2)
+        self.assertEqual([x["path"] for x in self.get("/api/dlq")["items"]],
+                         ["/a/f3.bin", "/a/f4.bin", "/a/f0.bin", "/a/f1.bin", "/a/f2.bin"])
+
+    def test_workers_take_moved_files_first_even_after_cursor_passed(self):
+        self._fill()
+        self.eng.dlq_lock = threading.Lock()
+        self.eng.dl_pos = -(1 << 62)
+        first = self.eng._dlq_pop()
+        self.assertEqual(first["path"], "/a/f0.bin")
+        self.eng.inflight.discard("/a/f0.bin")
+        self.eng.dl_feed = False
+        self.assertEqual(self.eng.dl_front(["/a/f4.bin", "/a/f2.bin"]), 2)
+        self.assertEqual([self.eng._dlq_pop()["path"] for _ in range(2)], ["/a/f4.bin", "/a/f2.bin"])
+
+    def test_front_twice_keeps_working(self):
+        self._fill()
+        self.eng.dl_feed = False
+        self.eng.dl_front(["/a/f4.bin"])
+        self.eng.dl_front(["/a/f3.bin"])
+        self.assertEqual([x["path"] for x in self.get("/api/dlq")["items"]][:2], ["/a/f3.bin", "/a/f4.bin"])
+
+
 class TestDiskInfo(TestWeb):
     def test_status_has_free_space_for_mirror_and_archive(self):
         d = self.get("/api/status")["disk"]
