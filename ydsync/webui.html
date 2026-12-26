@@ -354,7 +354,11 @@ async function refreshStatus() {
   $("scaninfo").textContent = (s.phase || "").startsWith("обход") && s.scan_dirs && s.scan_dirs.length
     ? "Читаю: " + s.scan_dirs[0] + (s.scan_dirs.length > 1 ? " (+" + (s.scan_dirs.length - 1) + " параллельно)" : "") + " · прочитано папок: " + s.dirs_done : "";
   const qn = s.queue || {files: 0, bytes: 0};
-  $("queueinfo").textContent = qn.files ? "В очереди на скачивание: " + qn.files + " файлов · " + fmt(qn.bytes) : "";
+  const qi = $("queueinfo");
+  qi.textContent = qn.files ? "В очереди на скачивание: " + qn.files + " файлов · " + fmt(qn.bytes) : "";
+  qi.style.cursor = qn.files ? "pointer" : ""; qi.style.color = qn.files ? "var(--acc)" : "";
+  qi.title = qn.files ? "Показать, какие файлы в очереди" : "";
+  qi.onclick = qn.files ? showQueue : null;
   const di = $("diskinfo"), dk = s.disk && s.disk.items || [];
   di.innerHTML = ""; di.style.color = "";
   for (const d of dk) {
@@ -574,6 +578,38 @@ async function showNoUp() {
   upd();
 }
 $("noupink").addEventListener("click", showNoUp);
+async function showQueue() {
+  let j;
+  try { j = await api("/api/dlq"); } catch (e) { alert("Не удалось получить очередь: " + e.message); return; }
+  const old = $("dlbox"); if (old) old.remove();
+  const q = h("input", {type: "search", placeholder: "Поиск по пути", style: "width:260px"});
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:4px 0"});
+  const fmtWait = s => s >= 3600 ? Math.round(s / 3600) + " ч" : s >= 60 ? Math.round(s / 60) + " мин" : s + " с";
+  const draw = () => {
+    const t = q.value.trim().toLowerCase(), rows = t ? j.items.filter(x => x.path.toLowerCase().includes(t)) : j.items;
+    body.innerHTML = "";
+    if (!rows.length) body.append(h("div", {class: "empty", text: "Ничего не найдено"}));
+    for (const it of rows.slice(0, 1500)) {
+      const dir = it.path.slice(0, it.path.lastIndexOf("/")) || "/", name = it.path.slice(it.path.lastIndexOf("/") + 1);
+      const note = it.tries ? "попыток: " + it.tries + (it.wait ? ", следующая через " + fmtWait(it.wait) : "") + (it.err ? " · " + it.err : "") : "";
+      body.append(h("div", {style: "display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:4px 14px;border-bottom:1px solid var(--line);font-size:13px"},
+        h("div", {style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: it.path},
+          h("b", {text: name}), h("span", {class: "meta", text: "  " + dir})),
+        h("span", {class: "meta", text: fmt(it.size)}),
+        note ? h("div", {class: "meta", style: "grid-column:1/3;color:var(--warn)", text: note}) : null));
+    }
+    if (rows.length > 1500) body.append(h("div", {class: "meta", style: "padding:8px 14px", text: "Показаны первые 1500. Уточните поиск."}));
+  };
+  q.addEventListener("input", draw);
+  const box = h("div", {id: "dlbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
+    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(900px,96vw);height:min(80vh,700px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
+      h("div", {style: "padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("b", {text: "В очереди на скачивание: " + j.files + " · " + fmt(j.bytes) + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
+        q, h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      body));
+  box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
+  document.body.append(box); draw(); q.focus();
+}
 async function showPendingUp() {
   let j;
   try { j = await api("/api/pending_up"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }

@@ -424,6 +424,11 @@ class DB:
         lo, hi = sub_range(p)
         self.x("DELETE FROM dlq WHERE path=? OR (path>=? AND path<?)", (p, lo, hi))
 
+    def dlq_list(self, limit: int = 3000):
+        """Очередь скачивания по порядку, с данными о неудачных попытках (если были)."""
+        return self.q("SELECT d.path path, d.size size, d.modified modified, f.n n, f.nxt nxt, f.err err FROM dlq d "
+                      "LEFT JOIN fails f ON f.path=d.path ORDER BY d.rowid LIMIT ?", (limit,), fresh=False)
+
     def dlq_stats(self):
         r = self.qr("SELECT COUNT(*) c, COALESCE(SUM(size),0) s FROM dlq", fresh=False)[0]
         return r["c"], r["s"]

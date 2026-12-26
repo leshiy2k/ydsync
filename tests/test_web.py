@@ -798,6 +798,16 @@ class TestThreadsDump(TestWeb):
         self.assertTrue(d["threads"])
         self.assertTrue(all(t["stack"] for t in d["threads"]))
 
+    def test_queue_lists_files_with_retry_info(self):
+        self.db.dlq_add([("/a/q1.bin", "m1", 100, "2026-12-01T00:00:00+00:00"), ("/a/q2.bin", "m2", 250, "2026-12-01T00:00:00+00:00")])
+        self.db.x("INSERT OR REPLACE INTO fails(path,n,last,nxt,err) VALUES(?,?,?,?,?)", ("/a/q2.bin", 3, time.time(), time.time() + 7200, "HTTP 503"))
+        j = self.get("/api/dlq")
+        self.assertEqual((j["files"], j["bytes"], j["truncated"]), (2, 350, False))
+        self.assertEqual([x["path"] for x in j["items"]], ["/a/q1.bin", "/a/q2.bin"])
+        self.assertEqual(j["items"][0]["tries"], 0)
+        self.assertEqual((j["items"][1]["tries"], j["items"][1]["err"]), (3, "HTTP 503"))
+        self.assertGreater(j["items"][1]["wait"], 7000)
+
 
 class TestDiskInfo(TestWeb):
     def test_status_has_free_space_for_mirror_and_archive(self):
@@ -1137,3 +1147,4 @@ class TestPendingAct(TestWeb):
             r = self.post("/api/pending_act", {"paths": ["/../outside.txt", "/новая/../../outside.txt"], "action": act})
             self.assertEqual(r["done"], 0)
         self.assertTrue(os.path.exists(outside))
+

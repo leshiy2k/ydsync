@@ -223,6 +223,15 @@ class App:
         return {"total": len(paths), "truncated": len(paths) > limit, "items": paths[:limit],
                 "blocked_upload": up.blocked_upload, "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))[:300]}
 
+    def dl_queue(self, limit=3000):
+        """Очередь скачивания: что ждёт своей очереди и что уже пробовали, но не вышло."""
+        files, size = self.db.dlq_stats()
+        now = time.time()
+        items = [{"path": r["path"], "size": r["size"], "tries": r["n"] or 0,
+                  "wait": max(0, int((r["nxt"] or 0) - now)) if r["nxt"] else 0, "err": r["err"] or ""}
+                 for r in self.db.dlq_list(limit)]
+        return {"files": files, "bytes": size, "truncated": files > len(items), "items": items}
+
     def noup_list(self, limit=20000):
         """Файлы, которые не выгружаются в облако (отмечены «не выгружать» или оставлены на устройстве после удаления в облаке)."""
         rows = self.eng.db.noup_list(limit)
@@ -1618,6 +1627,8 @@ def make_handler(app, user, password):
                     return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
                 if u.path in ("/api/trash/clear", "/api/archive/clear"):
                     return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
+                if u.path == "/api/dlq":
+                    return self._send(200, app.dl_queue())
                 if u.path == "/api/pending_up":
                     return self._send(200, app.pending_up())
                 if u.path == "/api/noup":
