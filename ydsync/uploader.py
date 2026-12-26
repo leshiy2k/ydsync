@@ -48,7 +48,7 @@ def dir_empty(lp):
 
 def skip_name(n):
     low = n.lower()
-    return (low in SKIP_NAMES or low.startswith(".~lock") or low.startswith("~$") or low.endswith((".part", ".ydmove", ".tmp", ".crdownload"))
+    return (low in SKIP_NAMES or low.startswith(".~lock") or low.startswith("~$") or low.endswith((".part", ".filepart", ".ydmove", ".tmp", ".crdownload"))
             or n.startswith("@") or n.startswith(".@") or low.startswith(".ydsync-"))   # .ydsync-*: служебные папки и пробные файлы
 
 

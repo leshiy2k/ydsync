@@ -2521,6 +2521,18 @@ class TestNewDirBeforeFirstWalk(Up):
         self.assertFalse(self.eng.up.confirming)
 
 
+class TestFilepart(Up):
+    def test_leftover_filepart_is_neither_downloaded_nor_uploaded(self):
+        self.fake.put("/a/big.mov.filepart", b"incomplete")
+        self.fake.put("/a/ok.txt", b"ok")
+        self.cycle()
+        self.assertTrue(os.path.exists(self.lp("/a/ok.txt")))
+        self.assertFalse(os.path.exists(self.lp("/a/big.mov.filepart")))
+        self.write("/a/other.mov.filepart", b"tmp")                # временный файл родного клиента на устройстве
+        self.cycle()
+        self.assertNotIn("/a/other.mov.filepart", self.fake.files)
+
+
 class TestProbeFiles(Up):
     def test_orphan_probes_are_never_uploaded_and_get_cleaned(self):
         from ydsync.uploader import skip_name

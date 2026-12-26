@@ -18,6 +18,10 @@ from .engine_run import RunMixin
 from .uploader import Uploader
 
 
+# временные файлы других клиентов, которые остаются в облаке при оборванной закачке (родной клиент пишет `имя.filepart`):
+# Яндекс считает их готовыми файлами, но содержимое неполное, поэтому не скачиваем (бывают десятки гигабайт)
+REMOTE_TEMP = (".filepart",)
+
 class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, TrashMixin, ScanMixin, DownloadMixin, RunMixin):
     def __init__(self, cfg, db, api, sel, dry=False):
         self.cfg = cfg
@@ -195,7 +199,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
             d = d.rsplit("/", 1)[0] or "/"
 
     def wanted(self, p):
-        return self.sel.selected(p) or self.pinned(p)
+        return (self.sel.selected(p) or self.pinned(p)) and not p.lower().endswith(REMOTE_TEMP)
 
     def maybe_below(self, p):
         return self.sel.has_include_below(p) or p.rstrip("/") in self._pin_anc or (p == "/" and bool(self._pins))
