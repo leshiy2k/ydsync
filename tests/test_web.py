@@ -851,6 +851,25 @@ class TestBlockedDeleteList(TestWeb):
             self.post("/api/blocked_act", {"paths": ["/c/f0.txt"], "action": "boom"})
 
 
+class TestHeldRemoteList(TestWeb):
+    def test_list_and_partial_delete_via_api(self):
+        for i in range(4):
+            self.fake.put("/h/f%d.txt" % i, b"x%d" % i)
+        self.cfg.update(on_remote_delete="delete", max_delete=2)
+        self.rules("+ /h\n")
+        self.assertTrue(self.eng.cycle(full=True))
+        self.fake.delete("/h")
+        self.eng.cycle(full=True)
+        j = self.get("/api/held_remote_list")
+        self.assertEqual((j["total"], j["items"][0]["path"], j["items"][0]["size"]), (4, "/h/f0.txt", 2))
+        self.assertEqual(self.post("/api/held_remote", {"delete": True, "paths": ["/h/f0.txt"]})["n"], 1)
+        self.assertFalse(os.path.exists(self.m("/h/f0.txt")))
+        self.assertEqual(self.get("/api/status")["held_remote"], 3)
+        self.post("/api/held_remote", {"delete": False, "paths": ["/h/f1.txt"]})
+        self.assertEqual(self.get("/api/status")["held_remote"], 2)
+        self.assertTrue(os.path.exists(self.m("/h/f1.txt")))
+
+
 class TestDownloadQueueFront(TestWeb):
     def _fill(self):
         self.db.dlq_add([("/a/f%d.bin" % i, "m%d" % i, 10 + i, "2026-12-01T00:00:00+00:00") for i in range(5)])

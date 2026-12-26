@@ -444,6 +444,7 @@ async function refreshStatus() {
     h("button", {text: "Понятно", on: {click: async () => { await api("/api/archive_ack", {}); refreshStatus(); }}})));
   if (s.held_remote) b.append(h("div", {class: "banner"},
     "В облаке удалено " + s.held_remote + " файлов — больше лимита max_delete. Они оставлены на устройстве. ",
+    h("button", {text: "Показать список", on: {click: () => showBlockedDelete("held")}}), " ",
     h("button", {text: "Удалить с устройства", on: {click: async () => { if (confirm("Удалить " + s.held_remote + " файлов с устройства? Они уже удалены в облаке.")) { await api("/api/held_remote", {delete: true}); refreshStatus(); } }}}), " ",
     h("button", {text: "Оставить", on: {click: async () => { await api("/api/held_remote", {delete: false}); refreshStatus(); }}})));
   if (s.blocked_delete) b.append(h("div", {class: "banner"},
@@ -636,9 +637,10 @@ async function showQueue() {
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box); draw(); q.focus();
 }
-async function showBlockedDelete() {
+async function showBlockedDelete(kind) {
+  const held = kind === "held";
   let j;
-  try { j = await api("/api/blocked_delete"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
+  try { j = await api(held ? "/api/held_remote_list" : "/api/blocked_delete"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
   const old = $("bdbox"); if (old) old.remove();
   if (!j.total) { refreshStatus(); return; }
   const byDir = {};
@@ -666,22 +668,25 @@ async function showBlockedDelete() {
   const act = async (action, ask) => {
     const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
     if (!paths.length || !confirm(ask.replace("%n", paths.length))) return;
-    try { await api("/api/blocked_act", {paths, action}); } catch (e) { alert("Ошибка: " + e.message); return; }
-    box.remove(); await refreshStatus(); showBlockedDelete();
+    try { await (held ? api("/api/held_remote", {paths, delete: action === "delete"}) : api("/api/blocked_act", {paths, action})); } catch (e) { alert("Ошибка: " + e.message); return; }
+    box.remove(); await refreshStatus(); showBlockedDelete(kind);
   };
   const polTxt = {delete: "удалятся", archive: "уйдут в архив", keep: "останутся на устройстве"}[j.policy] || "будут убраны";
   const bKeep = h("button", {text: "Оставить отмеченные", title: "Остаются на устройстве, больше не отслеживаются и в облако не уходят", on: {click: () => act("keep", "Оставить на устройстве %n файлов?\nОни перестанут синхронизироваться и в облако не уйдут.")}});
-  const bDel = h("button", {text: "Убрать отмеченные", title: "Убрать с устройства по настройке «при снятии выбора»", on: {click: () => act("delete", "Убрать с устройства %n файлов (" + polTxt + ")? В облаке они останутся.")}});
+  const bDel = held
+    ? h("button", {text: "Удалить отмеченные", title: "Удалить с устройства: в облаке их уже нет", on: {click: () => act("delete", "Удалить с устройства %n файлов? Они уже удалены в облаке.")}})
+    : h("button", {text: "Убрать отмеченные", title: "Убрать с устройства по настройке «при снятии выбора»", on: {click: () => act("delete", "Убрать с устройства %n файлов (" + polTxt + ")? В облаке они останутся.")}});
   const acts = [bKeep, bDel];
   const all = h("input", {type: "checkbox"});
   all.addEventListener("change", () => { for (const [, c] of checks) c.checked = all.checked; for (const [dc] of dirChecks) dc.checked = all.checked; upd(); });
-  const goAll = h("button", {class: "pri", text: "Убрать все оставшиеся", on: {click: async () => {
+  const goAll = h("button", {class: "pri", text: held ? "Удалить все оставшиеся" : "Убрать все оставшиеся", on: {click: async () => {
+    if (held) { if (confirm("Удалить с устройства все " + j.total + " файлов списка? Они уже удалены в облаке.")) { await api("/api/held_remote", {delete: true}); box.remove(); refreshStatus(); } return; }
     if (confirm("Убрать с устройства все " + j.total + " файлов списка (" + polTxt + ")? В облаке они останутся.")) { await api("/api/confirm_delete", {}); box.remove(); refreshStatus(); }
   }}});
   const box = h("div", {id: "bdbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
     h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
       h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
-        h("b", {text: "Ждут решения об удалении с устройства: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
+        h("b", {text: (held ? "Удалены в облаке, ждут решения: " : "Ждут решения об удалении с устройства: ") + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
         h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
       h("div", {style: "padding:8px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
         h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, bKeep, bDel, h("span", {style: "flex:1"}), goAll),

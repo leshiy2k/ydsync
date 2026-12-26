@@ -63,12 +63,14 @@ class ScanMixin(_Base):
         except ValueError:
             return set()
 
-    def apply_held_remote(self, delete):
-        """Решение по файлам, удалённым в облаке и оставленным защитой: delete=True — удалить с устройства, False — оставить."""
+    def apply_held_remote(self, delete, paths=None):
+        """Решение по файлам, удалённым в облаке и оставленным защитой: delete=True — удалить с устройства, False — оставить.
+        paths: только эти файлы (остальные продолжают ждать решения); None — все."""
         held = self.held_remote()
+        chosen = held if paths is None else held & set(paths)
         n = 0
         if delete:
-            for p in sorted(held):
+            for p in sorted(chosen):
                 lp = self.local_path(p)
                 if os.path.isfile(lp):
                     try:
@@ -79,9 +81,10 @@ class ScanMixin(_Base):
                 self.db.noup_del(p)
                 self.prune(os.path.dirname(lp))
                 self.ev("удалён с устройства (подтверждено)", p, "удалено в облаке")
-        self.db.meta_set("held_remote", "[]")
-        log.info("удалено в облаке, решение: %s (%d файлов)", "удалить с устройства" if delete else "оставить", n if delete else len(held))
-        return n if delete else len(held)
+        self.db.meta_set("held_remote", json.dumps(sorted(held - chosen), ensure_ascii=False))
+        log.info("удалено в облаке, решение: %s (%d файлов), ждут решения: %d", "удалить с устройства" if delete else "оставить",
+                 n if delete else len(chosen), len(held - chosen))
+        return n if delete else len(chosen)
 
     def scan_dir(self, path, full, force=False):
         """Сверяет одну папку с базой. Возвращает подпапки, которые надо обойти дальше."""

@@ -1456,6 +1456,21 @@ class TestHeldRemoteDelete(Up):
         self.assertEqual(self.eng.held_remote(), set())
         self.assertTrue(os.path.exists(self.lp("/a/many/f0.txt")))
 
+    def test_partial_decision_leaves_the_rest_held(self):
+        self.fake.delete("/a/many")
+        self.cycle()
+        sel = ["/a/many/f0.txt", "/a/many/f1.txt"]
+        self.assertEqual(self.eng.apply_held_remote(True, sel), 2)
+        self.assertFalse(os.path.exists(self.lp("/a/many/f0.txt")))
+        self.assertEqual(self.eng.held_remote(), {"/a/many/f%d.txt" % i for i in (2, 3, 4)})
+        self.assertEqual(self.eng.apply_held_remote(False, ["/a/many/f2.txt", "/a/nothing.txt"]), 1)
+        self.assertTrue(os.path.exists(self.lp("/a/many/f2.txt")))
+        self.assertEqual(self.eng.held_remote(), {"/a/many/f3.txt", "/a/many/f4.txt"})
+        self.assertEqual(self.eng.apply_held_remote(True), 2)
+        self.assertEqual(self.eng.held_remote(), set())
+        self.cycle()
+        self.assertEqual(self.fake.uploads, [])                                  # оставленный f2 не ушёл обратно в облако
+
     def test_small_remote_delete_goes_through(self):
         self.fake.delete("/a/many/f0.txt")
         self.fake.delete("/a/many/f1.txt")

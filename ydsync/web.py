@@ -232,6 +232,18 @@ class App:
             items.append({"path": p, "size": r["size"] if r is not None else None})
         return {"total": len(paths), "truncated": len(paths) > limit, "items": items, "policy": self.cfg.get("on_unselect")}
 
+    def held_list(self, limit=20000):
+        """Файлы, удалённые в облаке и оставленные на устройстве защитой max_delete."""
+        paths = sorted(self.eng.held_remote())
+        items = []
+        for p in paths[:limit]:
+            try:
+                size = os.path.getsize(self.eng.local_path(p))
+            except OSError:
+                size = None
+            items.append({"path": p, "size": size})
+        return {"total": len(paths), "truncated": len(paths) > limit, "items": items}
+
     def blocked_act(self, paths, action):
         if action not in ("delete", "keep"):
             raise ValueError("неизвестное действие")
@@ -1649,6 +1661,8 @@ def make_handler(app, user, password):
                     return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
                 if u.path in ("/api/trash/clear", "/api/archive/clear"):
                     return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
+                if u.path == "/api/held_remote_list":
+                    return self._send(200, app.held_list())
                 if u.path == "/api/blocked_delete":
                     return self._send(200, app.blocked_list())
                 if u.path == "/api/dlq":
@@ -1740,7 +1754,8 @@ def make_handler(app, user, password):
                 elif path == "/api/archive_ack":
                     app.eng.archive_ack()
                 elif path == "/api/held_remote":
-                    self._send(200, {"ok": True, "n": app.eng.apply_held_remote(bool(body.get("delete")))})
+                    self._send(200, {"ok": True, "n": app.eng.apply_held_remote(
+                        bool(body.get("delete")), [norm(x) for x in body["paths"][:5000]] if body.get("paths") is not None else None)})
                     return
                 elif path == "/api/empty/scan":
                     app.empty_scan(bool(body.get("deep")), bool(body.get("excluded")))
