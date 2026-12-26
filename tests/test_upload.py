@@ -2468,8 +2468,37 @@ class TestNewDirBeforeFirstWalk(Up):
         self.eng.interrupt.clear()
         self.eng.cycle(full=False)
         self.assertEqual(sorted(p for p in self.fake.files if p.startswith("/zz/")), ["/zz/f%d.txt" % i for i in range(4)])
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)                         # партия кончилась: следующий проход ничего не находит
         self.assertFalse(self.eng.up.ok_big_upload)        # разрешение разовое
         self.assertEqual(self.eng.up.blocked_upload, 0)
+
+    def test_confirmation_is_tied_to_confirmed_count(self):
+        self.cfg["max_upload"] = 2
+        for i in range(4):
+            self.write("/zz/f%d.txt" % i, b"x%d" % i)
+        self.eng.db.meta_set("last_full", 0)
+        self.eng.up.unindexed_last = 0.0
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.eng.up.blocked_upload, 4)
+        self.eng.up.confirm_upload()                       # человек видел 4 файла
+        self.assertTrue(self.eng.up.upload_allowed(4))
+        self.assertTrue(self.eng.up.upload_allowed(6))     # естественный прирост в пределах обычного лимита
+        self.assertFalse(self.eng.up.upload_allowed(7))    # файлов стало заметно больше, чем он подтверждал
+
+    def test_confirmation_survives_restart_and_expires(self):
+        from ydsync import uploader
+        self.eng.up.confirm_upload()
+        self.eng.up.confirm_delete()
+        fresh = uploader.Uploader(self.eng)               # как после перезапуска демона: память пуста, база та же
+        self.assertTrue(fresh.ok_big_upload)
+        self.assertTrue(fresh.ok_big_delete)
+        self.assertFalse(fresh.restore)
+        fresh.ok_big_upload = False
+        self.assertFalse(uploader.Uploader(self.eng).ok_big_upload)
+        self.eng.db.meta_set("confirm_delete", time.time() - uploader.CONFIRM_TTL - 5)
+        self.assertFalse(uploader.Uploader(self.eng).ok_big_delete)   # старое разрешение не действует
 
     def test_confirm_clears_banner_at_once_and_shows_confirming(self):
         self.cfg["max_upload"] = 2
@@ -2484,6 +2513,9 @@ class TestNewDirBeforeFirstWalk(Up):
         self.eng.up.confirm_upload()
         self.assertEqual(self.eng.up.blocked_upload, 0)    # плашка «К выгрузке» исчезает сразу
         self.assertTrue(self.eng.up.confirming)            # вместо неё «решение принято, выполняется»
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertTrue(self.eng.up.confirming)            # партия выгружена, но разрешение живёт до следующего прохода
         self.eng.interrupt.clear()
         self.eng.cycle(full=False)
         self.assertFalse(self.eng.up.confirming)

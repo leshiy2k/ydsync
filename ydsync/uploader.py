@@ -15,6 +15,7 @@ import os
 import posixpath
 import threading
 import time
+from typing import Any
 import concurrent.futures as cf
 
 from .api import ApiError, Cancelled, ResumeRefused
@@ -67,16 +68,42 @@ def conflict_name(lp):
 class ScanAborted(Exception):
     pass
 
+CONFIRM_TTL = 24 * 3600                  # подтверждённое человеком разрешение живёт сутки
+
+
+class _Confirm:
+    """Разрешение человека (выгрузить много / удалить много / вернуть файлы) хранится в базе, а не в памяти:
+    перезапуск демона (обновление, остановка контейнера) его не теряет. Через сутки оно устаревает."""
+
+    def __init__(self, key):
+        self.key = key
+
+    def __get__(self, obj, owner=None):
+        if obj is None:
+            return self
+        try:
+            ts = float(obj.eng.db.meta_get(self.key, 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        return ts > 0 and time.time() - ts < CONFIRM_TTL
+
+    def __set__(self, obj, value):
+        if not value and not self.__get__(obj):
+            return                                     # лишних записей в базу не делаем
+        obj.eng.db.meta_set(self.key, time.time() if value else 0)
+
+
 class Uploader:
+    ok_big_upload: Any = _Confirm("confirm_upload")
+    ok_big_delete: Any = _Confirm("confirm_delete")
+    restore: Any = _Confirm("confirm_restore")
+
     def __init__(self, eng):
         self.eng = eng
         self.gone_first = {}           # путь -> когда впервые не нашли на NAS
         self.held = set()              # удаления, ждущие подтверждения
         self.blocked_upload = 0
         self.blocked_up_delete = 0
-        self.ok_big_upload = False
-        self.ok_big_delete = False
-        self.restore = False
         self.pending = {"new": 0, "mod": 0, "gone": 0}
         self.last_scan = 0.0
         self.adopt_last = 0.0          # когда последний раз искали файлы для принятия при выключенной выгрузке
@@ -92,9 +119,25 @@ class Uploader:
 
     # ---------- управление из интерфейса ----------
     def confirm_upload(self):
+        n = max(self.blocked_upload, self.pending.get("new", 0) + self.pending.get("mod", 0))
+        self.eng.db.meta_set("confirm_upload_n", n)      # разрешено столько файлов, сколько человек видел на плашке
         self.ok_big_upload = True
         self.blocked_upload = 0                 # плашка уходит сразу; если проход снова упрётся в лимит, вернётся
         self.eng.request_cycle()
+
+    def upload_allowed(self, n):
+        """Можно ли выгружать n файлов за проход: обычный лимит, либо подтверждённое человеком число (плюс обычный запас).
+        Файлов стало заметно больше, чем он подтверждал (после перезапуска, нового большого копирования): спрашиваем заново."""
+        limit = int(self.eng.cfg["max_upload"])
+        if n <= limit:
+            return True
+        if not self.ok_big_upload:
+            return False
+        try:
+            confirmed = int(float(self.eng.db.meta_get("confirm_upload_n", 0) or 0))
+        except (TypeError, ValueError):
+            confirmed = 0
+        return n <= confirmed + limit
 
     def confirm_delete(self):
         self.ok_big_delete = True
@@ -219,12 +262,12 @@ class Uploader:
         if full:
             self.blocked_upload = 0
         todo_up = new + mod
-        if len(todo_up) > cfg["max_upload"] and not self.ok_big_upload:
+        if not self.upload_allowed(len(todo_up)):
             self.blocked_upload = len(todo_up)
             log.error("к выгрузке %d файлов, это больше max_upload=%d; подтверди в веб-интерфейсе", len(todo_up), cfg["max_upload"])
             todo_up = []
-        else:
-            self.ok_big_upload = False
+        elif len(todo_up) <= cfg["max_upload"]:
+            self.ok_big_upload = False          # разрешение гаснет, когда большая партия кончилась; пока идёт, переживает перезапуск
         # --- удаления с выдержкой ---
         now = time.time()
         grace = cfg["upload_grace_minutes"] * 60
@@ -327,15 +370,17 @@ class Uploader:
 
         visit("/")
         if not new and not self.new_dirs:
+            self.ok_big_upload = False                  # подтверждённая партия кончилась
             return
         self.make_empty_dirs()
-        if len(new) > cfg["max_upload"] and not self.ok_big_upload:
+        if not self.upload_allowed(len(new)):
             self.blocked_upload = len(new)
             log.error("к выгрузке %d файлов в новых папках, это больше max_upload=%d; подтверди в веб-интерфейсе", len(new), cfg["max_upload"])
             self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
             self.pending_ver += 1
             return
-        self.ok_big_upload = False
+        if len(new) <= cfg["max_upload"]:
+            self.ok_big_upload = False
         self.blocked_upload = 0
         log.info("новые папки, которых нет в облаке: выгружаю %d файлов, не дожидаясь полного обхода облака", len(new))
         self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
