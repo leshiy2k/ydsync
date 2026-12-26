@@ -737,6 +737,11 @@ class Uploader:
                     if eng.cfg.get("adopt_fast") and ct is not None and abs(st.st_mtime - ct) <= 2.0:
                         same = True                      # размер и время совпали: без чтения (как adopt_fast при скачивании)
                     else:
+                        if eng.cfg.get("adopt_fast") and eng.adopt_fast_miss < 5:
+                            eng.adopt_fast_miss += 1
+                            log.info("быстрая сверка не подошла, читаю файл: %s (на диске %s, в облаке %s, разница %s с)", p,
+                                     time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)), c.get("modified"),
+                                     "?" if ct is None else "%.1f" % (st.st_mtime - ct))
                         same = self._md5(lp) == c["md5"]
                     seen += 1
                     read_b += st.st_size

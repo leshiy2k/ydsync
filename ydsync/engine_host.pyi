@@ -21,6 +21,7 @@ class Host:
     _rf_lock: Any
     _watch_failed: Any
     active: Any
+    adopt_fast_miss: Any
     adopt_pending: Any
     alive: Any
     api: Any

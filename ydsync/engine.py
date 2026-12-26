@@ -100,6 +100,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.full_requested = False
         self.force_once = False
         self.blocked_delete = 0
+        self.adopt_fast_miss = 0                            # сколько раз показали в журнале, почему быстрая сверка не сработала
         self.blocked_paths: list = []                       # файлы, снятые с выбора, удаление которых ждёт решения человека
         self.blocked_hold: set = set()
         self.phase = "старт"
