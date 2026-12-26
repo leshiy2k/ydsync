@@ -74,7 +74,7 @@ class DB:
     BATCH_DIRS = 1000
     MAX_AGE = 15.0
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, cache_mb: int = 64):
         self.path = path
         self.c = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.c.row_factory = sqlite3.Row
@@ -89,7 +89,7 @@ class DB:
             self.c.execute("PRAGMA synchronous=NORMAL")
             self.c.execute("PRAGMA journal_size_limit=268435456")   # после сброса журнал усекается до 256 МБ
             self.c.execute("PRAGMA wal_autocheckpoint=20000")   # ~80 МБ журнала между сбросами в файл
-            self.c.execute("PRAGMA cache_size=-65536")          # 64 МБ кэша страниц
+            self.c.execute("PRAGMA cache_size=-%d" % (max(16, int(cache_mb)) * 1024))   # кэш страниц (db_cache_mb, по умолчанию 64 МБ)
             self.c.executescript(SCHEMA)
             cols = [r[1] for r in self.c.execute("PRAGMA table_info(local)")]
             if "mtime" not in cols:                      # миграция: mtime локального файла на момент синхронизации

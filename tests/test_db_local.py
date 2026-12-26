@@ -25,3 +25,12 @@ class TestLocalLevel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDbCacheSize(unittest.TestCase):
+    def test_cache_size_follows_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = DB(os.path.join(tmp, "a.db"), 512)
+            self.assertEqual(db.c.execute("PRAGMA cache_size").fetchone()[0], -512 * 1024)
+            db2 = DB(os.path.join(tmp, "b.db"))
+            self.assertEqual(db2.c.execute("PRAGMA cache_size").fetchone()[0], -64 * 1024)
