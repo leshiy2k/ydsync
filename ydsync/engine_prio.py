@@ -32,7 +32,7 @@ class PriorityMixin(_Base):
         недостающие скачиваются первыми. Саму папку выбранной это не делает."""
         p = "/" + "/".join(x for x in str(p).split("/") if x)
         if p == "/":
-            raise ValueError("корень диска целиком перечитывать нельзя: используйте «Обновить сейчас»")
+            raise ValueError("корень диска целиком перечитывать нельзя: используйте «Синхронизировать сейчас»")
         with self.prio_lock:
             if not any(t["path"] == p and t.get("mode") == "reread" and t["state"] != "готово" for t in self.prio):
                 self.prio.append({"path": p, "mode": "reread", "state": "в очереди", "files": 0, "bytes": 0,

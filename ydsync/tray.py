@@ -903,7 +903,7 @@ class Main(QtWidgets.QWidget):
         self.b_web = QtWidgets.QPushButton("В браузере")
         self.b_set = QtWidgets.QPushButton("Настройки")
         self.b_conn = QtWidgets.QPushButton("Подключение")
-        self.b_scan = QtWidgets.QPushButton("Обновить сейчас")
+        self.b_scan = QtWidgets.QPushButton("Синхронизировать сейчас")
         for b in (self.b_browse, self.b_web, self.b_scan, self.b_set, self.b_conn):
             row.addWidget(b)
         lay.addLayout(row)
@@ -1172,7 +1172,7 @@ def main():
     if not client.is_local():
         act_dir.setToolTip("Демон работает на другой машине (NAS): папка недоступна этому компьютеру")
     act_show = menu.addAction("Окно состояния")
-    act_scan = menu.addAction("Обновить сейчас")
+    act_scan = menu.addAction("Синхронизировать сейчас")
     act_set = menu.addAction("Настройки…")
     act_conn = menu.addAction("Подключение к демону…")
     act_upd = menu.addAction("Проверить обновление")

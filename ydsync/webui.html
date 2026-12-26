@@ -129,7 +129,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <span class="chip" id="speed"></span>
     <span class="sp"></span>
     <button id="halt" class="danger" title="Мгновенно прервать всё: ничего не удаляется, не скачивается и не выгружается, пока не нажмёшь «Продолжить»">⛔ Остановить демон!</button>
-    <button id="rescan" title="Полный обход выбранных папок прямо сейчас">Обновить сейчас</button>
+    <button id="rescan" title="Прочитать облако и синхронизировать выбранные папки прямо сейчас. Программу не обновляет: обновление программы предлагается отдельным баннером">Синхронизировать сейчас</button>
   </div>
   <div class="top" style="margin-top:4px"><span class="chip" id="totals"></span> <span class="chip" id="queueinfo"></span> <span class="chip" id="diskinfo"></span> <span class="chip" id="cloudinfo"></span> <a class="chip" id="failink" style="cursor:pointer;color:var(--acc);display:none"></a> <a class="chip" id="noupink" style="cursor:pointer;color:var(--acc);display:none" title="Файлы, которые не выгружаются в облако"></a></div>
   <div id="failpanel" style="display:none;max-height:240px;overflow:auto;border:1px solid var(--bd,#8884);border-radius:6px;padding:6px;margin:4px 0"></div>
@@ -411,7 +411,7 @@ async function refreshStatus() {
       else if (up.available && up.auto && !up.auto_ok) bn.append("Автообновление для этой установки недоступно (нужен пароль администратора). ");
       if (up.msg) bn.append(up.msg + ". ");
       if (up.cmd) { const c = h("code", {text: up.cmd}); bn.append(c, " "); }
-      if (up.available && up.can_install) bn.append(h("button", {class: "pri", text: "Обновить", on: {click: async () => {
+      if (up.available && up.can_install) bn.append(h("button", {class: "pri", text: "Обновить программу", on: {click: async () => {
         if (!confirm("Обновить ydsync до " + up.latest + "? Демон перезапустится.")) return;
         try { await api("/api/update/install", {}); } catch (x) { alert(x.message || x); }
         window.updWait = true; refreshStatus();
@@ -1117,7 +1117,7 @@ $("tbSync").addEventListener("click", () => { const es = actEntries(); if (es.le
 $("tbDl").addEventListener("click", () => { const es = actEntries(); if (es.length) downloadNow(es.map(e => e.path)); });
 $("tbNew").addEventListener("click", newDir);
 $("tbReread").addEventListener("click", async () => {
-  if (cur === "/") { toast("Для корня используйте «Обновить сейчас»"); return; }
+  if (cur === "/") { toast("Для корня используйте «Синхронизировать сейчас»"); return; }
   try { await api("/api/reread", {path: cur}); toast("Перечитываю: " + cur); refreshStatus(); } catch (x) { alert(x.message); }
 });
 // --- загрузка файлов с компьютера в открытую папку ---
