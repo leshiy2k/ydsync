@@ -430,6 +430,8 @@ async function refreshStatus() {
     b.append(bn);
   }
   const u = s.upload || {};
+  if (u.confirming) b.append(h("div", {class: "banner"},
+    "Решение принято, выполняется: идёт подготовка (сверка со списком в облаке), выгрузка начнётся в ближайшие минуты. Ход виден в «Состояние» вверху."));
   if (u.blocked_upload) b.append(h("div", {class: "banner"},
     "К выгрузке в облако " + u.blocked_upload + " файлов — больше лимита безопасности (max_upload). ",
     h("button", {text: "Выгрузить", on: {click: async () => { await api("/api/up_confirm", {what: "upload"}); refreshStatus(); }}}), " ",

@@ -2471,6 +2471,23 @@ class TestNewDirBeforeFirstWalk(Up):
         self.assertFalse(self.eng.up.ok_big_upload)        # разрешение разовое
         self.assertEqual(self.eng.up.blocked_upload, 0)
 
+    def test_confirm_clears_banner_at_once_and_shows_confirming(self):
+        self.cfg["max_upload"] = 2
+        for i in range(4):
+            self.write("/zz/f%d.txt" % i, b"x%d" % i)
+        self.eng.db.meta_set("last_full", 0)
+        self.eng.up.unindexed_last = 0.0
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(self.eng.up.blocked_upload, 4)
+        self.assertFalse(self.eng.up.confirming)
+        self.eng.up.confirm_upload()
+        self.assertEqual(self.eng.up.blocked_upload, 0)    # плашка «К выгрузке» исчезает сразу
+        self.assertTrue(self.eng.up.confirming)            # вместо неё «решение принято, выполняется»
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertFalse(self.eng.up.confirming)
+
 
 class TestProbeFiles(Up):
     def test_orphan_probes_are_never_uploaded_and_get_cleaned(self):

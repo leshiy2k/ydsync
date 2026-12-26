@@ -1441,6 +1441,7 @@ class App:
             "noup": self.db.noup_count(),
             "upload": {"enabled": bool(self.cfg.get("upload_enabled")), "pending": eng.up.pending,
                        "blocked_upload": eng.up.blocked_upload, "blocked_delete": eng.up.blocked_up_delete,
+                       "confirming": eng.up.confirming,
                        "files": eng.up_files, "bytes": eng.up_bytes,
                        "watch": {"active": bool(eng.watcher and eng.watcher.active),
                                  "dirs": len(eng.watcher.wd) if eng.watcher else 0,

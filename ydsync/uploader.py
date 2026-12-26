@@ -93,16 +93,24 @@ class Uploader:
     # ---------- управление из интерфейса ----------
     def confirm_upload(self):
         self.ok_big_upload = True
+        self.blocked_upload = 0                 # плашка уходит сразу; если проход снова упрётся в лимит, вернётся
         self.eng.request_cycle()
 
     def confirm_delete(self):
         self.ok_big_delete = True
+        self.blocked_up_delete = 0
         self.eng.request_cycle()
 
     def restore_held(self):
         """Не удалять в облаке: пропавшие файлы будут скачаны обратно."""
         self.restore = True
+        self.blocked_up_delete = 0
         self.eng.request_cycle()
+
+    @property
+    def confirming(self):
+        """Решение человека принято, но проход, который его выполнит, ещё не дошёл до дела."""
+        return bool(self.ok_big_upload or self.ok_big_delete or self.restore)
 
     def skip_download(self, p):
         return p in self.gone_first or p in self.held or p in self.protect

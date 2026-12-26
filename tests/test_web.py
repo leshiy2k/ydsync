@@ -851,6 +851,13 @@ class TestBlockedDeleteList(TestWeb):
             self.post("/api/blocked_act", {"paths": ["/c/f0.txt"], "action": "boom"})
 
 
+class TestConfirmingStatus(TestWeb):
+    def test_status_has_confirming_flag(self):
+        self.assertFalse(self.get("/api/status")["upload"]["confirming"])
+        self.post("/api/up_confirm", {"what": "upload"})
+        self.assertTrue(self.get("/api/status")["upload"]["confirming"])
+
+
 class TestHeldRemoteList(TestWeb):
     def test_list_and_partial_delete_via_api(self):
         for i in range(4):
