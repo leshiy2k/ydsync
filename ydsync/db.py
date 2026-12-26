@@ -511,7 +511,7 @@ class DB:
                       (md5, size), fresh=False)
 
     def arch_all(self):
-        return {r["apath"]: (r["size"], r["mtime"] or 0) for r in self.q("SELECT apath,size,mtime FROM arch", fresh=False)}
+        return {r["apath"]: (r["size"], r["mtime"] or 0) for r in self.qr("SELECT apath,size,mtime FROM arch", fresh=False)}
 
     def arch_get(self, apath: str):
         rows = self.q("SELECT path FROM arch WHERE apath=?", (apath,), fresh=False)
