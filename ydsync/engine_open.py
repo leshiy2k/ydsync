@@ -147,15 +147,43 @@ class OpenMixin(_Base):
                    if not self.wanted(r["path"]) and r["path"] not in self.adopt_pending and not self.offline(r["path"])]
         force = force or self.force_once
         self.blocked_delete = 0
-        if len(victims) > self.cfg["max_delete"] and not force:
+        hold = set() if force else self.blocked_hold
+        held_now = [v for v in victims if v in hold]          # человек уже разбирает список: остальное без него не трогаем
+        todo = [v for v in victims if v not in hold]
+        if len(todo) > self.cfg["max_delete"] and not force:
             log.error("к удалению %d файлов, это больше max_delete=%d; подтверди в веб-интерфейсе "
-                      "или запусти sync --force", len(victims), self.cfg["max_delete"])
+                      "или запусти sync --force", len(todo), self.cfg["max_delete"])
+            self.blocked_paths = victims
+            self.blocked_hold = set(victims)
             self.blocked_delete = len(victims)
             self.errors += 1
             return 0
         self.force_once = False
-        for p in victims:
+        self.blocked_paths = held_now
+        self.blocked_hold = set(held_now)
+        self.blocked_delete = len(held_now)
+        for p in todo:
             if self.halted:
                 break
             self.dispose_local(p, self.cfg["on_unselect"], "снят выбор")
-        return len(victims)
+        return len(todo)
+
+    def blocked_apply(self, paths, action):
+        """Решение по списку, остановленному защитой max_delete: action «delete» — убрать отмеченные по политике on_unselect,
+        «keep» — оставить на устройстве (файл больше не отслеживается и в облако не уходит). Остальные продолжают ждать."""
+        cur = set(self.blocked_paths)
+        todo = [p for p in paths if p in cur]
+        policy = self.cfg["on_unselect"] if action == "delete" else "keep"
+        done = 0
+        for p in todo:
+            if self.halted:
+                break
+            self.dispose_local(p, policy, "снят выбор (подтверждено в списке)" if action == "delete" else "оставлен по решению в списке")
+            done += 1
+        gone = set(todo[:done])
+        self.blocked_paths = [p for p in self.blocked_paths if p not in gone]
+        self.blocked_hold -= gone
+        self.blocked_delete = len(self.blocked_paths)
+        log.info("список удаления: %s %d файлов, осталось ждёт решения: %d", "убрано" if action == "delete" else "оставлено",
+                 done, self.blocked_delete)
+        return done

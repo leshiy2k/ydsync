@@ -100,6 +100,8 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.full_requested = False
         self.force_once = False
         self.blocked_delete = 0
+        self.blocked_paths: list = []                       # файлы, снятые с выбора, удаление которых ждёт решения человека
+        self.blocked_hold: set = set()
         self.phase = "старт"
         self.active = {}
         self.up_busy = set()            # пути, которые прямо сейчас отправляются в облако (чтобы не начать вторую отправку)

@@ -21,6 +21,9 @@ h1{font-size:17px;margin:0;font-weight:650}
 button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 10px;cursor:pointer}
 button:hover{border-color:var(--acc)}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:not([data-t]):active,button.pressed{background:var(--acc);border-color:var(--acc);color:#fff;transform:translateY(1px)}
+button.pri:active,button.pri.pressed{background:var(--card);color:var(--acc)}
+button.pressed{transition:background .08s,color .08s}
 button.danger{border-color:#c0392b;color:#c0392b}
 button.halted{background:#c0392b;color:#fff;border-color:#c0392b;font-weight:600}
 .sp{flex:1}
@@ -444,7 +447,8 @@ async function refreshStatus() {
     h("button", {text: "Удалить с устройства", on: {click: async () => { if (confirm("Удалить " + s.held_remote + " файлов с устройства? Они уже удалены в облаке.")) { await api("/api/held_remote", {delete: true}); refreshStatus(); } }}}), " ",
     h("button", {text: "Оставить", on: {click: async () => { await api("/api/held_remote", {delete: false}); refreshStatus(); }}})));
   if (s.blocked_delete) b.append(h("div", {class: "banner"},
-    "К удалению с устройства " + s.blocked_delete + " файлов — это больше лимита безопасности (max_delete).",
+    "К удалению с устройства " + s.blocked_delete + " файлов ждут решения (лимит безопасности max_delete). ",
+    h("button", {text: "Показать список", on: {click: () => showBlockedDelete()}}), " ",
     h("button", {class: "pri", text: "Подтвердить удаление", on: {click: async () => {
       if (confirm("Удалить " + s.blocked_delete + " файлов с устройства? В облаке они останутся.")) { await api("/api/confirm_delete", {}); refreshStatus(); }
     }}})));
@@ -631,6 +635,60 @@ async function showQueue() {
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box); draw(); q.focus();
+}
+async function showBlockedDelete() {
+  let j;
+  try { j = await api("/api/blocked_delete"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
+  const old = $("bdbox"); if (old) old.remove();
+  if (!j.total) { refreshStatus(); return; }
+  const byDir = {};
+  for (const it of j.items) { const d = it.path.slice(0, it.path.lastIndexOf("/")) || "/"; (byDir[d] = byDir[d] || []).push(it); }
+  const checks = new Map(), dirChecks = [];
+  const cnt = h("span", {class: "meta", text: ""});
+  const upd = () => { let n = 0; for (const [, c] of checks) if (c.checked) n++; cnt.textContent = "Отмечено: " + n; for (const b of acts) b.disabled = !n; };
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
+  for (const d of Object.keys(byDir).sort()) {
+    const files = byDir[d], dc = h("input", {type: "checkbox"});
+    const sub = h("div", {style: "display:none;padding-left:34px"}), arrow = h("span", {text: "▸ ", style: "cursor:pointer"}), fc = [];
+    for (const it of files) {
+      const c = h("input", {type: "checkbox"}); checks.set(it.path, c); fc.push(c);
+      c.addEventListener("change", () => { dc.checked = fc.every(x => x.checked); upd(); });
+      sub.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c,
+        h("span", {text: it.path.slice(it.path.lastIndexOf("/") + 1) + (it.size != null ? "  · " + fmt(it.size) : "")})));
+    }
+    dc.addEventListener("change", () => { for (const c of fc) c.checked = dc.checked; upd(); });
+    dirChecks.push([dc, fc]);
+    const head = h("div", {style: "display:flex;gap:6px;align-items:center;padding:3px 0"}, dc, arrow, h("span", {text: d + " (" + files.length + ")"}));
+    const tg = () => { const o = sub.style.display === "none"; sub.style.display = o ? "" : "none"; arrow.textContent = o ? "▾ " : "▸ "; };
+    arrow.addEventListener("click", tg); head.lastChild.addEventListener("click", tg); head.lastChild.style.cursor = "pointer";
+    body.append(head, sub);
+  }
+  const act = async (action, ask) => {
+    const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
+    if (!paths.length || !confirm(ask.replace("%n", paths.length))) return;
+    try { await api("/api/blocked_act", {paths, action}); } catch (e) { alert("Ошибка: " + e.message); return; }
+    box.remove(); await refreshStatus(); showBlockedDelete();
+  };
+  const polTxt = {delete: "удалятся", archive: "уйдут в архив", keep: "останутся на устройстве"}[j.policy] || "будут убраны";
+  const bKeep = h("button", {text: "Оставить отмеченные", title: "Остаются на устройстве, больше не отслеживаются и в облако не уходят", on: {click: () => act("keep", "Оставить на устройстве %n файлов?\nОни перестанут синхронизироваться и в облако не уйдут.")}});
+  const bDel = h("button", {text: "Убрать отмеченные", title: "Убрать с устройства по настройке «при снятии выбора»", on: {click: () => act("delete", "Убрать с устройства %n файлов (" + polTxt + ")? В облаке они останутся.")}});
+  const acts = [bKeep, bDel];
+  const all = h("input", {type: "checkbox"});
+  all.addEventListener("change", () => { for (const [, c] of checks) c.checked = all.checked; for (const [dc] of dirChecks) dc.checked = all.checked; upd(); });
+  const goAll = h("button", {class: "pri", text: "Убрать все оставшиеся", on: {click: async () => {
+    if (confirm("Убрать с устройства все " + j.total + " файлов списка (" + polTxt + ")? В облаке они останутся.")) { await api("/api/confirm_delete", {}); box.remove(); refreshStatus(); }
+  }}});
+  const box = h("div", {id: "bdbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
+    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
+      h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("b", {text: "Ждут решения об удалении с устройства: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
+        h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      h("div", {style: "padding:8px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, bKeep, bDel, h("span", {style: "flex:1"}), goAll),
+      body));
+  box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
+  document.body.append(box);
+  upd();
 }
 async function showPendingUp() {
   let j;
@@ -1080,6 +1138,12 @@ async function unlinkItems(es) {
   } catch (x) { alert("Не удалось удалить ссылку: " + x.message); }
   go(cur, false);
 }
+// нажатие кнопки видно сразу: на полсекунды цвета инвертируются (даже если действие быстрое или список перерисовался)
+document.addEventListener("click", ev => {
+  const b = ev.target.closest && ev.target.closest("button:not([data-t])");
+  if (!b || b.disabled) return;
+  b.classList.add("pressed"); setTimeout(() => b.classList.remove("pressed"), 500);
+}, true);
 function toast(t) {
   const d = h("div", {class: "banner", text: t, style: "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60"});
   document.body.append(d); setTimeout(() => d.remove(), 4000);

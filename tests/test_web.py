@@ -809,6 +809,48 @@ class TestThreadsDump(TestWeb):
         self.assertGreater(j["items"][1]["wait"], 7000)
 
 
+class TestBlockedDeleteList(TestWeb):
+    def _setup(self, n=6, limit=3):
+        for i in range(n):
+            self.fake.put("/c/f%d.txt" % i, b"x%d" % i)
+        self.cfg["max_delete"] = limit
+        self.rules("+ /c\n")
+        self.assertTrue(self.eng.cycle(full=True))
+        self.post("/api/select", {"path": "/c", "selected": False})
+        self.eng.cycle(full=False)
+        self.assertEqual(self.get("/api/status")["blocked_delete"], n)
+
+    def test_list_keep_some_delete_some_rest_stays_held(self):
+        self._setup()
+        j = self.get("/api/blocked_delete")
+        self.assertEqual((j["total"], len(j["items"])), (6, 6))
+        self.assertEqual(j["items"][0]["path"], "/c/f0.txt")
+        r = self.post("/api/blocked_act", {"paths": ["/c/f0.txt", "/c/f1.txt"], "action": "keep"})
+        self.assertEqual((r["done"], r["left"]), (2, 4))
+        self.assertTrue(os.path.exists(self.m("/c/f0.txt")))
+        self.assertIsNone(self.db.local_get("/c/f0.txt"))
+        r = self.post("/api/blocked_act", {"paths": ["/c/f2.txt"], "action": "delete"})
+        self.assertEqual((r["done"], r["left"]), (1, 3))
+        self.assertFalse(os.path.exists(self.m("/c/f2.txt")))
+        self.eng.cycle(full=False)                      # осталось 3 (не больше лимита), но решение человека ещё не принято
+        self.assertEqual(self.get("/api/status")["blocked_delete"], 3)
+        for i in (3, 4, 5):
+            self.assertTrue(os.path.exists(self.m("/c/f%d.txt" % i)))
+        self.eng.allow_big_delete()
+        self.eng.cycle(full=False)
+        for i in (3, 4, 5):
+            self.assertFalse(os.path.exists(self.m("/c/f%d.txt" % i)))
+        self.assertEqual(self.get("/api/status")["blocked_delete"], 0)
+        self.assertTrue(os.path.exists(self.m("/c/f1.txt")))
+
+    def test_unknown_paths_and_actions_are_ignored(self):
+        self._setup()
+        r = self.post("/api/blocked_act", {"paths": ["/c/zzz.txt"], "action": "delete"})
+        self.assertEqual((r["done"], r["left"]), (0, 6))
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/blocked_act", {"paths": ["/c/f0.txt"], "action": "boom"})
+
+
 class TestDownloadQueueFront(TestWeb):
     def _fill(self):
         self.db.dlq_add([("/a/f%d.bin" % i, "m%d" % i, 10 + i, "2026-12-01T00:00:00+00:00") for i in range(5)])

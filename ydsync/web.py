@@ -223,6 +223,22 @@ class App:
         return {"total": len(paths), "truncated": len(paths) > limit, "items": paths[:limit],
                 "blocked_upload": up.blocked_upload, "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))[:300]}
 
+    def blocked_list(self, limit=20000):
+        """Файлы, снятые с выбора, удаление которых остановлено защитой max_delete: человек решает, какие убрать, какие оставить."""
+        paths = sorted(self.eng.blocked_paths)
+        items = []
+        for p in paths[:limit]:
+            r = self.db.local_get(p)
+            items.append({"path": p, "size": r["size"] if r is not None else None})
+        return {"total": len(paths), "truncated": len(paths) > limit, "items": items, "policy": self.cfg.get("on_unselect")}
+
+    def blocked_act(self, paths, action):
+        if action not in ("delete", "keep"):
+            raise ValueError("неизвестное действие")
+        n = self.eng.blocked_apply([norm(p) for p in paths][:5000], action)
+        self.cache.clear()
+        return {"done": n, "left": self.eng.blocked_delete}
+
     def dl_queue(self, limit=3000):
         """Очередь скачивания: что ждёт своей очереди и что уже пробовали, но не вышло."""
         files, size = self.db.dlq_stats()
@@ -1633,6 +1649,8 @@ def make_handler(app, user, password):
                     return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
                 if u.path in ("/api/trash/clear", "/api/archive/clear"):
                     return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
+                if u.path == "/api/blocked_delete":
+                    return self._send(200, app.blocked_list())
                 if u.path == "/api/dlq":
                     return self._send(200, app.dl_queue())
                 if u.path == "/api/pending_up":
@@ -1673,6 +1691,8 @@ def make_handler(app, user, password):
                 body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
                 if path == "/api/select":
                     app.select(body["path"], body["selected"])
+                elif path == "/api/blocked_act":
+                    return self._send(200, app.blocked_act(body["paths"], body["action"]))
                 elif path == "/api/dlq/front":
                     return self._send(200, app.dl_front(body["paths"]))
                 elif path == "/api/pin":
