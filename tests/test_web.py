@@ -1324,3 +1324,13 @@ class TestUpDeleteList(TestWeb):
         j = self.get("/api/up_delete_list")
         self.assertEqual(j["total"], 2)
         self.assertEqual([i["path"] for i in j["items"]], ["/a/x.txt", "/a/y.txt"])
+
+
+class TestUpDeleteAct(TestWeb):
+    def test_act_restore_and_unknown(self):
+        up = self.app.eng.up
+        up.held |= {"/a/x.txt", "/a/y.txt"}
+        self.assertEqual(self.post("/api/up_delete_act", {"paths": ["/a/x.txt"], "action": "restore"})["done"], 1)
+        self.assertEqual(sorted(up.held), ["/a/y.txt"])
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post("/api/up_delete_act", {"paths": ["/a/y.txt"], "action": "bogus"})

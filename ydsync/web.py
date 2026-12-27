@@ -1792,6 +1792,17 @@ def make_handler(app, user, password):
                     if not isinstance(body.get("items"), list):
                         raise ValueError("items")
                     return self._send(200, app.namecol_act(body["items"]))
+                elif path == "/api/up_delete_act":
+                    up = app.eng.up
+                    paths = [norm(x) for x in body["paths"]][:20000]
+                    if body["action"] == "delete":
+                        n = up.delete_selected(paths)
+                    elif body["action"] == "restore":
+                        n = up.restore_selected(paths)
+                    else:
+                        raise ValueError("action")
+                    app.cache.clear()
+                    return self._send(200, {"done": n})
                 elif path == "/api/blocked_act":
                     return self._send(200, app.blocked_act(body["paths"], body["action"]))
                 elif path == "/api/dlq/front":

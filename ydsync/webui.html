@@ -712,33 +712,50 @@ async function showUpDelete() {
   try { j = await api("/api/up_delete_list"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
   const old = $("udbox"); if (old) old.remove();
   if (!j.total) { refreshStatus(); return; }
-  const q = h("input", {placeholder: "Поиск по пути", style: "min-width:220px"});
-  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:4px 0"});
-  const draw = () => {
-    const t = q.value.trim().toLowerCase(), rows = t ? j.items.filter(x => x.path.toLowerCase().includes(t)) : j.items;
-    body.innerHTML = "";
-    if (!rows.length) body.append(h("div", {class: "empty", text: "Ничего не найдено"}));
-    for (const it of rows.slice(0, 2000)) {
-      const dir = it.path.slice(0, it.path.lastIndexOf("/")) || "/", name = it.path.slice(it.path.lastIndexOf("/") + 1);
-      body.append(h("div", {title: it.path, style: "display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:4px 14px;border-bottom:1px solid var(--line);font-size:13px"},
-        h("div", {style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"}, h("b", {text: name}), h("span", {class: "meta", text: "  " + dir})),
-        h("span", {class: "meta", text: it.size != null ? fmt(it.size) : ""})));
+  const byDir = {};
+  for (const it of j.items) { const d = it.path.slice(0, it.path.lastIndexOf("/")) || "/"; (byDir[d] = byDir[d] || []).push(it); }
+  const checks = new Map(), dirChecks = [];
+  const cnt = h("span", {class: "meta", text: ""});
+  const upd = () => { let n = 0; for (const [, c] of checks) if (c.checked) n++; cnt.textContent = "Отмечено: " + n; for (const b of acts) b.disabled = !n; };
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
+  for (const d of Object.keys(byDir).sort()) {
+    const files = byDir[d], dc = h("input", {type: "checkbox"});
+    const sub = h("div", {style: "display:none;padding-left:34px"}), arrow = h("span", {text: "▸ ", style: "cursor:pointer"}), fc = [];
+    for (const it of files) {
+      const c = h("input", {type: "checkbox"}); checks.set(it.path, c); fc.push(c);
+      c.addEventListener("change", () => { dc.checked = fc.every(x => x.checked); upd(); });
+      sub.append(h("label", {class: "meta", title: it.path, style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c,
+        h("span", {text: it.path.slice(it.path.lastIndexOf("/") + 1) + (it.size != null ? "  · " + fmt(it.size) : "")})));
     }
-    if (rows.length > 2000) body.append(h("div", {class: "meta", style: "padding:8px 14px", text: "Показаны первые 2000. Уточните поиск."}));
+    dc.addEventListener("change", () => { for (const c of fc) c.checked = dc.checked; upd(); });
+    dirChecks.push([dc, fc]);
+    const head = h("div", {style: "display:flex;gap:6px;align-items:center;padding:3px 0"}, dc, arrow, h("span", {text: d + " (" + files.length + ")", title: d}));
+    const tg = () => { const o = sub.style.display === "none"; sub.style.display = o ? "" : "none"; arrow.textContent = o ? "▾ " : "▸ "; };
+    arrow.addEventListener("click", tg); head.lastChild.addEventListener("click", tg); head.lastChild.style.cursor = "pointer";
+    body.append(head, sub);
+  }
+  const act = async (action, ask) => {
+    const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
+    if (!paths.length || !confirm(ask.replace("%n", paths.length))) return;
+    try { await api("/api/up_delete_act", {paths, action}); } catch (e) { alert("Ошибка: " + e.message); return; }
+    box.remove(); await refreshStatus(); setTimeout(showUpDelete, action === "delete" ? 1500 : 300);
   };
-  q.addEventListener("input", draw);
+  const bRestore = h("button", {text: "Восстановить отмеченные", title: "Не удалять в облаке: скачать эти файлы обратно на устройство", on: {click: () => act("restore", "Скачать из облака обратно %n файлов?")}});
+  const bDel = h("button", {class: "pri", text: "Удалить отмеченные в облаке", title: "Отправить в корзину Диска; пустые папки в облаке уйдут вместе с ними", on: {click: () => act("delete", "Отправить в корзину Диска %n файлов (пустые папки тоже)?")}});
+  const acts = [bRestore, bDel];
+  const all = h("input", {type: "checkbox"});
+  all.addEventListener("change", () => { for (const [, c] of checks) c.checked = all.checked; for (const [dc] of dirChecks) dc.checked = all.checked; upd(); });
   const box = h("div", {id: "udbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
     h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
       h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
-        h("b", {text: "Пропали на устройстве, удаление в облаке ждёт решения: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}), q,
-        h("span", {style: "flex:1"}),
-        h("button", {text: "Восстановить на устройстве", title: "Скачать эти файлы из облака обратно", on: {click: async () => { if (confirm("Скачать из облака обратно " + j.total + " файлов?")) { await api("/api/up_confirm", {what: "restore"}); box.remove(); refreshStatus(); } }}}),
-        h("button", {class: "pri", text: "Удалить в облаке", title: "Отправить в корзину Диска", on: {click: async () => { if (confirm("Отправить " + j.total + " файлов в корзину Диска?")) { await api("/api/up_confirm", {what: "delete"}); box.remove(); refreshStatus(); } }}}),
-        h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+        h("b", {text: "Пропали на устройстве, удаление в облаке ждёт решения: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
+        h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      h("div", {style: "padding:8px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, bRestore, bDel),
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
-  draw();
+  upd();
 }
 async function showNameCollisions() {
   let j;

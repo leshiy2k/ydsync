@@ -400,7 +400,7 @@ class TestInstant(Up):
         shutil.rmtree(os.path.join(self.m, "a"))
         self.eng.up.run(["/"])
         self.eng.up.run(["/"])
-        self.assertEqual(sorted(p for p, _ in self.fake.trashed), ["/a/x.txt", "/a/y.txt"])
+        self.assertEqual(sorted(p for p, _ in self.fake.trashed), ["/a", "/a/x.txt", "/a/y.txt"])    # файлы и опустевшая папка
 
     def test_remote_of(self):
         self.assertEqual(self.eng.up.remote_of(os.path.join(self.m, "a")), "/a")
@@ -2785,3 +2785,52 @@ class TestDeletedDuringWalk(Up):
         os.remove(self.lp("/a/x.txt"))
         self.cycle()
         self.assertTrue(os.path.exists(self.lp("/a/x.txt")))
+
+
+class TestDeleteSelectedAndDirs(Up):
+    def setUp(self):
+        super().setUp()
+        for n in ("f1", "f2", "f3"):
+            self.fake.put("/a/sub/%s.txt" % n, n.encode())
+        self.fake.put("/a/keep.txt", b"keep")
+        self.cycle()
+        self.cfg["max_upload_delete"] = 1
+
+    def trashed(self):
+        return [t[0] for t in self.fake.trashed]
+
+    def test_whole_folder_removed_takes_empty_cloud_folder_with_it(self):
+        self.cfg["max_upload_delete"] = 100
+        shutil.rmtree(self.lp("/a/sub"))
+        self.cycle()
+        self.assertEqual(sorted(t for t in self.trashed() if t.startswith("/a/sub/")), ["/a/sub/f1.txt", "/a/sub/f2.txt", "/a/sub/f3.txt"])
+        self.assertIn("/a/sub", self.trashed())                           # и сама папка
+        self.assertNotIn("/a", self.trashed())
+
+    def test_folder_with_other_file_in_cloud_is_kept(self):
+        self.cfg["max_upload_delete"] = 100
+        self.fake.put("/a/sub/other.txt", b"o")                           # в облаке есть ещё файл, на устройстве его нет и не было
+        self.eng.db.local_del("/a/sub/f1.txt")
+        os.remove(self.lp("/a/sub/f2.txt"))
+        self.eng.up.run_lock.acquire(); self.eng.up.run_lock.release()
+        self.eng.up.do_deletes(["/a/sub/f2.txt"])
+        self.assertNotIn("/a/sub", self.trashed())
+
+    def test_select_restore_and_delete_from_list(self):
+        shutil.rmtree(self.lp("/a/sub"))
+        self.cycle()                                                      # 3 файла > лимита 1: ждут решения
+        up = self.eng.up
+        self.assertEqual(sorted(up.held), ["/a/sub/f1.txt", "/a/sub/f2.txt", "/a/sub/f3.txt"])
+        self.assertEqual(self.trashed(), [])
+        self.assertEqual(up.restore_selected(["/a/sub/f1.txt"]), 1)
+        self.assertEqual(up.delete_selected(["/a/sub/f2.txt", "/a/keep.txt"]), 1)      # чужой путь игнорируется
+        for _ in range(100):
+            if "/a/sub/f2.txt" in self.trashed():
+                break
+            time.sleep(0.05)
+        self.assertIn("/a/sub/f2.txt", self.trashed())
+        self.assertEqual(sorted(up.held), ["/a/sub/f3.txt"])
+        self.cfg["max_upload_delete"] = 100
+        self.cycle()
+        self.assertTrue(os.path.exists(self.lp("/a/sub/f1.txt")))        # восстановлен
+        self.assertNotIn("/a/sub", self.trashed())                        # папка не пуста: f1 вернулся, f3 ждёт

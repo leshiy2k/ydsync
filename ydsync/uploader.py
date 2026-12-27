@@ -1116,10 +1116,96 @@ class Uploader:
                     href = eng.api.upload_href(p, True) or href
         raise RuntimeError("не удалось выгрузить: " + p)
 
-    def do_deletes(self, paths):
+    def do_deletes(self, paths, urgent=False):
+        """urgent: решение человека из списка, выполняется, даже если цикл как раз просят перезапустить."""
+        eng = self.eng
+        deleted: list = []
+        try:
+            self._do_deletes(paths, deleted, urgent)
+        finally:
+            if deleted and (urgent or not eng.interrupt.is_set()) and not eng.halted:
+                self.drop_empty_cloud_dirs(deleted, urgent)
+
+    def _cloud_dir_has_files(self, d, budget):
+        """Живая проверка по облаку: есть ли в папке (в том числе вложенной) хоть один файл. Сомнение считаем «есть»."""
+        if budget[0] <= 0:
+            return True
+        budget[0] -= 1
+        try:
+            items = self.eng.api.list_dir(d)
+        except ApiError:
+            return True
+        for it in items or []:
+            if it.get("_self"):
+                continue
+            if it.get("type") == "file":
+                return True
+            if it.get("type") == "dir" and self._cloud_dir_has_files(posixpath.join(d, it["name"]), budget):
+                return True
+        return False
+
+    def drop_empty_cloud_dirs(self, deleted, urgent=False):
+        """Удалили на устройстве все файлы папки (и саму папку): в облаке остаётся пустая папка. Убираем и её, чтобы не оставались
+        и не мешали. Только если папки нет на устройстве и по живой проверке в ней в облаке нет ни одного файла (пустые подпапки не в счёт)."""
+        eng = self.eng
+        cand = set()
+        for p in deleted:
+            d = posixpath.dirname(p)
+            while d and d != "/":
+                cand.add(d)
+                d = posixpath.dirname(d)
+        done: list = []
+        for d in sorted(cand, key=lambda x: (x.count("/"), x)):
+            if (eng.interrupt.is_set() and not urgent) or eng.halted:
+                break
+            if any(d == t or d.startswith(t + "/") for t in done):
+                continue
+            try:
+                if os.path.lexists(eng.local_path(d)):
+                    continue
+            except (ValueError, OSError):
+                continue
+            if self._cloud_dir_has_files(d, [300]):
+                continue
+            try:
+                eng.api.trash(d)
+            except ApiError as e:
+                log.warning("пустая папка в облаке %s не убрана: %s", d, e)
+                if e.status in (401, 403):
+                    eng.fatal = str(e)
+                break
+            eng.db.del_subtree(d)
+            done.append(d)
+            log.info("пустая папка в облаке убрана в корзину: %s", d)
+            eng.ev("папка удалена на устройстве → в корзину Диска", d)
+
+    def delete_selected(self, paths):
+        """Из списка «пропали на устройстве»: отмеченные удалить в облаке (в корзину), остальные остаются ждать решения."""
+        ps = sorted({p for p in paths if p in self.held})
+
+        def work():
+            with self.run_lock:
+                self.do_deletes(ps, urgent=True)
+                self.blocked_up_delete = len(self.held)
+        threading.Thread(target=work, daemon=True, name="up-delete-selected").start()
+        return len(ps)
+
+    def restore_selected(self, paths):
+        """Отмеченные не удалять в облаке: они будут скачаны обратно, остальные остаются ждать решения."""
+        ps = [p for p in paths if p in self.held]
+        for p in ps:
+            self.held.discard(p)
+            self.gone_first.pop(p, None)
+            self.eng.db.local_del(p)            # «был у нас» больше не считаем: их скачает reconcile
+        self.blocked_up_delete = len(self.held)
+        if ps:
+            self.eng.request_cycle()
+        return len(ps)
+
+    def _do_deletes(self, paths, deleted, urgent=False):
         eng = self.eng
         for p in paths:
-            if eng.interrupt.is_set() or eng.halted:
+            if (eng.interrupt.is_set() and not urgent) or eng.halted:
                 break
             try:
                 eng.api.trash(p)
@@ -1134,5 +1220,6 @@ class Uploader:
             eng.db.local_del(p)
             self.gone_first.pop(p, None)
             self.held.discard(p)
+            deleted.append(p)
             log.info("отправлено в корзину облака: %s", p)
             eng.ev("удалён на устройстве → в корзину Диска", p)
