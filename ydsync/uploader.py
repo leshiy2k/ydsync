@@ -783,12 +783,20 @@ class Uploader:
                     raise
                 listing = None
             cloud = {}
+            by_size: dict = {}
             for it in listing or []:
                 if it.get("type") == "file" and not it.get("_self") and it.get("md5"):
                     cloud[it["name"]] = it
+                    by_size.setdefault(it.get("size") or 0, []).append(it)
             for item in items:
                 p, lp = item[0], item[1]
                 c = cloud.get(posixpath.basename(p))
+                if c is None and by_size and not eng.interrupt.is_set():
+                    try:
+                        if self._name_collision(p, lp, d, by_size):
+                            continue                         # тот же файл уже есть в облаке под другим именем: не выгружаем
+                    except OSError:
+                        pass
                 if c is None or eng.interrupt.is_set():
                     keep.append(item)
                     continue
@@ -844,6 +852,63 @@ class Uploader:
             eng.ev("взяты под синхронизацию без выгрузки", "/", "%d файлов уже были в облаке" % adopted)
         self.log_miss(miss)
         return keep
+
+    def _name_collision(self, p, lp, d, by_size):
+        """Файл на устройстве, которого нет в облачной папке под этим именем, но там есть файл с тем же размером и md5.
+        Такой файл не выгружаем: записываем пару в базу (список «Одинаковые файлы с разными именами») или, по настройке
+        name_collision=keep_cloud, сразу убираем наш в архив. True, если совпадение найдено."""
+        eng = self.eng
+        st = os.stat(lp)
+        base = posixpath.basename(p)
+        cands = [it for it in by_size.get(st.st_size, ()) if it["name"] != base and self._has_local_copy(posixpath.join(d, it["name"]))]
+        row = eng.db.namecol_get(p)
+        if not cands:
+            if row is not None:
+                eng.db.namecol_del(p)
+            return False
+        md5 = row["md5"] if row is not None and row["size"] == st.st_size and abs((row["mtime"] or 0) - st.st_mtime) <= 2.0 else None
+        if md5 is None:
+            md5 = self._md5(lp)                              # читаем только файл-кандидат, и один раз: md5 запоминается
+            if md5 is None:
+                return False
+        hit = next((it for it in cands if it.get("md5") == md5), None)
+        cpath = posixpath.join(d, hit["name"]) if hit else ""
+        if row is None or row["cpath"] != cpath or row["md5"] != md5:
+            eng.db.namecol_put(p, cpath, md5, st.st_size, st.st_mtime)
+        if not hit:
+            return False
+        if eng.cfg.get("name_collision", "ask") == "keep_cloud":
+            self.namecol_resolve(p, "cloud")
+        return True
+
+    def _has_local_copy(self, cpath):
+        """Облачный файл уже есть на устройстве (под своим или сокращённым именем). Если его нет (переименовали, не выбран),
+        это не коллизия имён, а обычный новый файл: прячем его только когда на устройстве остаётся один из двух."""
+        try:
+            return os.path.isfile(self.eng.local_path(cpath))
+        except (ValueError, OSError):
+            return False
+
+    def namecol_resolve(self, p, keep):
+        """Решение по паре «одинаковые файлы с разными именами». keep=cloud: наш файл уходит в архив, облачный остаётся.
+        keep=local: облачный уходит в корзину Диска, наш выгружается под своим именем (разрешение пишется в базу)."""
+        eng = self.eng
+        row = eng.db.namecol_get(p)
+        if row is None or not row["cpath"]:
+            return False
+        if keep == "cloud":
+            eng.dispose_local(p, "archive", "совпадает с облачным файлом " + row["cpath"])
+            log.info("одинаковые файлы с разными именами: %s убран в архив, оставлен облачный %s", p, row["cpath"])
+        elif keep == "local":
+            eng.api.trash(row["cpath"])
+            eng.db.upq_add([p])                               # выгрузка этого файла разрешена человеком, лимит max_upload не нужен
+            self.kick = True
+            log.info("одинаковые файлы с разными именами: облачный %s в корзину, наш %s будет выгружен", row["cpath"], p)
+        else:
+            raise ValueError("keep")
+        eng.db.namecol_del(p)
+        eng.ev("одинаковые файлы с разными именами", p, "оставлен " + ("облачный " + row["cpath"] if keep == "cloud" else "наш"))
+        return True
 
     @staticmethod
     def miss_kind(mtime, ct):

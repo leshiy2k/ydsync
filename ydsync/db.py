@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS local(
   path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, synced_at REAL);
 CREATE TABLE IF NOT EXISTS noup(path TEXT PRIMARY KEY, size INTEGER, mtime REAL);
 CREATE TABLE IF NOT EXISTS upq(path TEXT PRIMARY KEY, t REAL);
+CREATE TABLE IF NOT EXISTS namecol(path TEXT PRIMARY KEY, cpath TEXT, md5 TEXT, size INTEGER, mtime REAL);
 CREATE TABLE IF NOT EXISTS pins(path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS fsnames(path TEXT PRIMARY KEY, name TEXT);
@@ -519,6 +520,25 @@ class DB:
         if gone:
             self.upq_del(gone)
         return len(gone)
+
+    # ---- «одинаковые файлы с разными именами»: файл на устройстве, которого нет в облаке под этим именем, но в той же облачной
+    # папке есть файл с тем же размером и md5. cpath пустой: проверяли, совпадения нет (md5 запомнен, второй раз файл не читаем) ----
+    def namecol_put(self, p: str, cpath: str, md5: str, size: Optional[int], mtime: Optional[float]) -> None:
+        self.x("INSERT OR REPLACE INTO namecol(path,cpath,md5,size,mtime) VALUES(?,?,?,?,?)", (p, cpath, md5, size, mtime))
+
+    def namecol_get(self, p: str):
+        rows = self.q("SELECT path,cpath,md5,size,mtime FROM namecol WHERE path=?", (p,), fresh=False)
+        return rows[0] if rows else None
+
+    def namecol_del(self, p: str) -> None:
+        self.x("DELETE FROM namecol WHERE path=?", (p,))
+
+    def namecol_list(self, limit: int = 20000):
+        return self.q("SELECT path,cpath,md5,size,mtime FROM namecol WHERE cpath!='' ORDER BY path LIMIT ?", (limit,), fresh=False)
+
+    def namecol_count(self) -> int:
+        r = self.q("SELECT COUNT(*) AS n FROM namecol WHERE cpath!=''", fresh=False)
+        return int(r[0]["n"]) if r else 0
 
     def node_put_now(self, row: tuple) -> None:
         self.put_nodes([row])

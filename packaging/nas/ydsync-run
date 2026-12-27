@@ -1,0 +1,8 @@
+#!/bin/sh
+# Запуск демона ydsync на NAS без Docker: свой Python из пакета, данные в $YDSYNC_DATA (по умолчанию /volume1/ydsync).
+APP=$(cd "$(dirname "$0")/.." && pwd)
+DATA=${YDSYNC_DATA:-/volume1/ydsync}
+export PYTHONPATH="$APP/lib" PYTHONUNBUFFERED=1 PYTHONNOUSERSITE=1
+export SSL_CERT_FILE="$APP/lib/certifi/cacert.pem"
+export YDSYNC_CONFIG="$DATA/config/config.toml"
+exec "$APP/python/bin/python3" -m ydsync "${@:-daemon}"

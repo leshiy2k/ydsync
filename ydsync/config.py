@@ -68,6 +68,7 @@ DEFAULTS = {
     "on_remote_delete": "archive",
     # что делать с локальной копией, если с папки сняли выбор: delete | archive | keep
     "on_unselect": "delete",
+    "name_collision": "ask",          # одинаковый по содержимому файл с другим именем: ask (спросить в списке) или keep_cloud (наш сразу в архив)
     # защита: больше стольких локальных удалений за один проход без --force не выполняем
     "max_delete": 2000,
     "archive_warn_files": 100,        # предупредить, если за сутки в архив ушло больше стольких файлов (0 = не предупреждать)
@@ -169,6 +170,8 @@ def load(path):
         v = os.environ.get("YDSYNC_" + k.upper())
         if v:
             cfg[k] = conv(v)
+    if cfg.get("name_collision", "ask") not in ("ask", "keep_cloud"):
+        raise ValueError("name_collision: ожидается ask или keep_cloud")
     for k in ("on_remote_delete", "on_unselect"):
         if cfg[k] not in ("archive", "keep", "delete"):
             raise ValueError("%s: ожидается archive, keep или delete" % k)
@@ -227,6 +230,9 @@ EDITABLE = [
      "archive: убрать в архив, keep: оставить, delete: удалить."),
     ("on_unselect", "enum:delete:archive:keep", "Если сняли галочку", False,
      "delete: удалить скачанные файлы с устройства, archive: убрать в архив, keep: оставить на устройстве (выбор снимается, файлы остаются и в облаке)."),
+    ("name_collision", "enum:ask:keep_cloud", "Файл на устройстве совпадает по содержимому с облачным, но имя другое", False,
+     "ask: показать в списке «Одинаковые файлы с разными именами» и дать выбрать, какой оставить; keep_cloud: сразу убрать наш "
+     "файл в архив, облачный оставить. В облако такой файл в любом случае не выгружается."),
     ("archive_warn_files", "int:0:10000000", "Предупреждать, если за сутки в архив ушло файлов больше", False,
      "Плашка в интерфейсе и в трее, чтобы массовую потерю заметить, пока архив не очистился (0 = выкл)."),
     ("cloud_copies_keep_days", "int:0:36500", "Хранить в облаке копии «облако до замены», дней (0 = всегда)", False,

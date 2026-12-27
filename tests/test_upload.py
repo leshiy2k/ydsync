@@ -2687,3 +2687,65 @@ class TestMissKind(unittest.TestCase):
         self.assertEqual(k(1000.0 + 50000, 1000.0), "расхождение до суток")
         self.assertEqual(k(1000.0 + 500000, 1000.0), "расхождение больше суток")
 
+
+
+class TestNameCollision(Up):
+    def test_same_content_other_name_is_not_uploaded(self):
+        self.write("/a/xcopy.txt", b"xxx")                       # содержимое как у x.txt, имя другое
+        self.cycle(2)
+        self.assertEqual(self.fake.uploads, [])
+        self.assertEqual([(r["path"], r["cpath"]) for r in self.eng.db.namecol_list()], [("/a/xcopy.txt", "/a/x.txt")])
+        self.assertNotIn("/a/xcopy.txt", self.eng.up.pending_paths)
+        self.assertEqual(self.eng.up.blocked_upload, 0)
+        self.assertTrue(os.path.exists(self.lp("/a/xcopy.txt")))   # сами ничего не удаляем
+
+    def test_different_content_same_size_is_uploaded(self):
+        self.write("/a/other.txt", b"zzz")
+        self.cycle(2)
+        self.assertEqual(self.eng.db.namecol_count(), 0)
+        self.assertIn("/a/other.txt", self.fake.files)
+
+    def test_renamed_file_is_not_a_collision(self):
+        os.rename(self.lp("/a/x.txt"), self.lp("/a/z.txt"))      # облачный x.txt без копии на устройстве: это переименование
+        self.cycle(2)
+        self.assertEqual(self.eng.db.namecol_count(), 0)
+        self.assertIn("/a/z.txt", self.fake.files)
+
+    def test_keep_cloud_archives_ours(self):
+        self.write("/a/xcopy.txt", b"xxx")
+        self.cycle()
+        self.assertTrue(self.eng.up.namecol_resolve("/a/xcopy.txt", "cloud"))
+        self.assertFalse(os.path.exists(self.lp("/a/xcopy.txt")))
+        self.assertTrue(os.path.exists(self.lp("/a/x.txt")))
+        self.assertEqual(self.eng.db.namecol_count(), 0)
+        self.cycle()
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_keep_local_trashes_cloud_and_uploads_ours(self):
+        self.write("/a/xcopy.txt", b"xxx")
+        self.cycle()
+        self.assertTrue(self.eng.up.namecol_resolve("/a/xcopy.txt", "local"))
+        self.assertIn("/a/x.txt", [t[0] for t in self.fake.trashed])
+        self.assertEqual(self.eng.db.upq_set(), {"/a/xcopy.txt"})
+        self.cycle()
+        self.assertIn("/a/xcopy.txt", self.fake.files)
+        self.assertEqual(self.eng.db.upq_set(), set())
+
+    def test_auto_setting_keep_cloud(self):
+        self.cfg["name_collision"] = "keep_cloud"
+        self.write("/a/xcopy.txt", b"xxx")
+        self.cycle()
+        self.assertFalse(os.path.exists(self.lp("/a/xcopy.txt")))
+        self.assertEqual(self.eng.db.namecol_count(), 0)
+        self.assertEqual(self.fake.uploads, [])
+
+
+class TestChangedFileLeavesQueue(Up):
+    def test_locally_changed_file_does_not_stay_in_download_queue(self):
+        self.cfg["upload_enabled"] = False                       # решает выгрузка, а её нет: файл остаётся как есть
+        self.write("/a/x.txt", b"local edit", mtime=time.time() + 100)
+        self.fake.put("/a/x.txt", b"cloud newer version")
+        self.cycle(2)
+        self.assertEqual(open(self.lp("/a/x.txt"), "rb").read(), b"local edit")     # поверх не скачали
+        self.assertFalse(self.eng.db.dlq_has("/a/x.txt"))                            # и в очереди не висит
+        self.assertEqual(self.eng.db.dlq_stats()[0], 0)

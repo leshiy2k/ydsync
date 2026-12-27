@@ -223,6 +223,33 @@ class App:
         return {"total": len(paths), "truncated": len(paths) > limit, "items": paths[:limit],
                 "blocked_upload": up.blocked_upload, "folders": sorted(folders.items(), key=lambda kv: (-kv[1], kv[0]))[:300]}
 
+    def namecol_list(self, limit=20000):
+        """Пары «одинаковые файлы с разными именами»: наш файл на устройстве и облачный с тем же содержимым."""
+        eng = self.eng
+        items = []
+        for r in self.db.namecol_list(limit):
+            try:
+                if not os.path.isfile(eng.local_path(r["path"])):
+                    self.db.namecol_del(r["path"])          # нашего файла уже нет
+                    continue
+            except ValueError:
+                continue
+            items.append({"path": r["path"], "cpath": r["cpath"], "size": r["size"]})
+        return {"total": len(items), "items": items, "policy": self.cfg.get("name_collision", "ask")}
+
+    def namecol_act(self, items):
+        """items: [{"path": ..., "keep": "cloud"|"local"}]. По каждой паре оставляется ровно один файл."""
+        done = 0
+        with self.lock:
+            for it in items[:20000]:
+                keep = it.get("keep")
+                if keep not in ("cloud", "local"):
+                    raise ValueError("keep")
+                if self.eng.up.namecol_resolve(norm(it["path"]), keep):
+                    done += 1
+        self.cache.clear()
+        return {"done": done, "left": self.db.namecol_count()}
+
     def blocked_list(self, limit=20000):
         """Файлы, снятые с выбора, удаление которых остановлено защитой max_delete: человек решает, какие убрать, какие оставить."""
         paths = sorted(self.eng.blocked_paths)
@@ -960,7 +987,7 @@ class App:
         ("Выбор папок и удаления", ("selection_compact", "on_unselect", "on_remote_delete", "max_delete")),
         ("Архив удалённого", ("archive_scan", "archive_hash_mbps", "archive_warn_files", "archive_keep_days")),
         ("Файлы, уже лежащие на устройстве", ("adopt_fast", "adopt_local", "adopt_local_hours", "adopt_hash_mbps")),
-        ("Выгрузка на Диск", ("upload_enabled", "upload_instant", "upload_empty_dirs", "conflict_rule", "cloud_copies_keep_days", "upload_resume", "max_upload",
+        ("Выгрузка на Диск", ("upload_enabled", "upload_instant", "upload_empty_dirs", "conflict_rule", "name_collision", "cloud_copies_keep_days", "upload_resume", "max_upload",
                               "max_upload_delete", "trash_poll_minutes")),
         ("Вход в Яндекс", ("oauth_use_secret",)),
         ("Обновление", ("update_check", "update_check_minutes", "update_auto")),
@@ -1441,7 +1468,7 @@ class App:
             "noup": self.db.noup_count(),
             "upload": {"enabled": bool(self.cfg.get("upload_enabled")), "pending": eng.up.pending,
                        "blocked_upload": eng.up.blocked_upload, "blocked_delete": eng.up.blocked_up_delete,
-                       "confirming": eng.up.confirming,
+                       "confirming": eng.up.confirming, "namecol": self.db.namecol_count(),
                        "files": eng.up_files, "bytes": eng.up_bytes,
                        "watch": {"active": bool(eng.watcher and eng.watcher.active),
                                  "dirs": len(eng.watcher.wd) if eng.watcher else 0,
@@ -1666,6 +1693,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.held_list())
                 if u.path == "/api/blocked_delete":
                     return self._send(200, app.blocked_list())
+                if u.path == "/api/namecol":
+                    return self._send(200, app.namecol_list())
                 if u.path == "/api/dlq":
                     return self._send(200, app.dl_queue())
                 if u.path == "/api/pending_up":
@@ -1706,6 +1735,10 @@ def make_handler(app, user, password):
                 body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
                 if path == "/api/select":
                     app.select(body["path"], body["selected"])
+                elif path == "/api/namecol_act":
+                    if not isinstance(body.get("items"), list):
+                        raise ValueError("items")
+                    return self._send(200, app.namecol_act(body["items"]))
                 elif path == "/api/blocked_act":
                     return self._send(200, app.blocked_act(body["paths"], body["action"]))
                 elif path == "/api/dlq/front":

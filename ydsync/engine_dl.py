@@ -102,6 +102,8 @@ class DownloadMixin(_Base):
                     if ok or self.is_synced(r):
                         self.db.dlq_del(p)
                         self.db.fail_del(p)
+                    elif self.local_changed(p, self.local_path(p)):
+                        self.db.dlq_del(p)              # изменён на устройстве: качать нельзя, решит выгрузка; в очереди не висит
             except DiskFull as e:
                 self.fatal = str(e)
             except Exception as e:

@@ -860,6 +860,24 @@ class TestConfirmingStatus(TestWeb):
         self.assertTrue(self.get("/api/status")["upload"]["confirming"])
 
 
+class TestNameCollisionWeb(TestWeb):
+    def test_list_and_act_via_api(self):
+        self.fake.put("/n/long.txt", b"abc")
+        self.rules("+ /n\n")
+        self.assertTrue(self.eng.cycle(full=True))
+        os.makedirs(os.path.dirname(self.m("/n/copy.txt")), exist_ok=True)
+        open(self.m("/n/copy.txt"), "wb").write(b"abc")
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=True)
+        self.assertEqual(self.get("/api/status")["upload"]["namecol"], 1)
+        j = self.get("/api/namecol")
+        self.assertEqual((j["total"], j["items"][0]["path"], j["items"][0]["cpath"]), (1, "/n/copy.txt", "/n/long.txt"))
+        r = self.post("/api/namecol_act", {"items": [{"path": "/n/copy.txt", "keep": "cloud"}]})
+        self.assertEqual((r["done"], r["left"]), (1, 0))
+        self.assertFalse(os.path.exists(self.m("/n/copy.txt")))
+        self.assertTrue(os.path.exists(self.m("/n/long.txt")))
+
+
 class TestHeldRemoteList(TestWeb):
     def test_list_and_partial_delete_via_api(self):
         for i in range(4):
