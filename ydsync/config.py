@@ -331,6 +331,15 @@ def update_file(path, changes):
         lines.append("%s = %s" % (k, _fmt(v)))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    try:
+        mode = os.stat(path).st_mode & 0o777           # права прежнего файла сохраняем (в нём может лежать пароль, 600)
+    except OSError:
+        mode = 0o600
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+    try:
+        os.chmod(tmp, mode)
+    except OSError:
+        pass
     os.replace(tmp, path)

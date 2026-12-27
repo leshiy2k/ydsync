@@ -863,6 +863,43 @@ class App:
         self.cache.clear()
         return res
 
+    TLS_MAX = 256 * 1024
+
+    def tls_upload(self, kind, data):
+        """Сертификат или ключ HTTPS, выбранный в браузере: проверяем, что это PEM, кладём в <state_dir>/tls/ (ключ с правами
+        только для владельца) и возвращаем путь, который интерфейс подставит в настройку. В настройки путь пишет «Сохранить»."""
+        if kind not in ("cert", "key"):
+            raise ValueError("kind")
+        if not data or len(data) > self.TLS_MAX:
+            raise ValueError("файл пустой или слишком большой")
+        text = data.decode("utf-8", "replace")
+        if kind == "cert" and "-----BEGIN CERTIFICATE-----" not in text:
+            raise ValueError("это не сертификат в формате PEM (нет строки BEGIN CERTIFICATE)")
+        if kind == "key" and not re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text):
+            raise ValueError("это не закрытый ключ в формате PEM (нет строки BEGIN PRIVATE KEY)")
+        d = os.path.join(self.cfg["state_dir"], "tls")
+        os.makedirs(d, exist_ok=True)
+        dest = os.path.join(d, "web.crt" if kind == "cert" else "web.key")
+        tmp = dest + ".new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, dest)
+        try:
+            os.chmod(dest, 0o600 if kind == "key" else 0o644)
+        except OSError:
+            pass
+        other = os.path.join(d, "web.key" if kind == "cert" else "web.crt")
+        check = ""
+        if os.path.exists(other):
+            try:
+                ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+                    dest if kind == "cert" else other, other if kind == "cert" else dest)
+            except (ssl.SSLError, OSError) as e:
+                check = "сертификат и ключ пока не подходят друг к другу (%s): загрузи и вторую часть" % e
+        log.info("веб: загружен файл HTTPS (%s): %s", kind, dest)
+        return {"path": dest, "check": check}
+
     def rename(self, path, name):
         from . import fileops
         with self.lock:
@@ -1015,6 +1052,8 @@ class App:
                                "в docker run.")
             if kind == "path" and not locked:
                 m["pick"] = True
+            if key in ("web_tls_cert", "web_tls_key"):
+                m["tls"] = "cert" if key == "web_tls_cert" else "key"
             if key in env:
                 m["locked"] = "Задано переменной окружения YDSYNC_" + key.upper()
             meta.append(m)
@@ -1732,6 +1771,9 @@ def make_handler(app, user, password):
                     qs = parse_qs(urlparse(self.path).query)
                     return self._send(200, app.upload(qs.get("path", ["/"])[0], qs.get("name", [""])[0],
                                                       self.rfile.read, n))
+                if path == "/api/tls_upload":
+                    qs = parse_qs(urlparse(self.path).query)
+                    return self._send(200, app.tls_upload(qs.get("kind", [""])[0], self.rfile.read(min(n, app.TLS_MAX + 1))))
                 body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
                 if path == "/api/select":
                     app.select(body["path"], body["selected"])

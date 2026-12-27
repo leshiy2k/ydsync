@@ -3,6 +3,7 @@ import os
 import sys
 import threading
 import shutil
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -878,6 +879,39 @@ class TestNameCollisionWeb(TestWeb):
         self.assertTrue(os.path.exists(self.m("/n/long.txt")))
 
 
+class TestTlsUpload(TestWeb):
+    def raw(self, kind, data):
+        req = urllib.request.Request(self.url + "/api/tls_upload?kind=" + kind, data, method="POST", headers={"X-YD": "1"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_upload_cert_and_key_are_stored_and_checked(self):
+        import subprocess
+        d = tempfile.mkdtemp()
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=t",
+                        "-keyout", d + "/k.pem", "-out", d + "/c.pem"], check=True, capture_output=True)
+        st, j = self.raw("cert", open(d + "/c.pem", "rb").read())
+        self.assertEqual(st, 200)
+        self.assertTrue(j["path"].endswith(os.path.join("tls", "web.crt")))
+        self.assertEqual(j["check"], "")
+        st, j = self.raw("key", open(d + "/k.pem", "rb").read())
+        self.assertEqual((st, j["check"]), (200, ""))
+        self.assertTrue(os.path.exists(j["path"]))
+        if os.name != "nt":
+            self.assertEqual(os.stat(j["path"]).st_mode & 0o777, 0o600)
+        web._tls_context(dict(web_tls_cert=os.path.join(os.path.dirname(j["path"]), "web.crt"), web_tls_key=j["path"]))
+        fields = {f["key"]: f for f in self.get("/api/settings")["fields"]}
+        self.assertEqual((fields["web_tls_cert"]["tls"], fields["web_tls_key"]["tls"]), ("cert", "key"))
+
+    def test_rejects_non_pem_and_wrong_kind(self):
+        self.assertEqual(self.raw("cert", b"hello")[0], 400)
+        self.assertEqual(self.raw("key", b"-----BEGIN CERTIFICATE-----\nx")[0], 400)
+        self.assertEqual(self.raw("bogus", b"x")[0], 400)
+
+
 class TestHeldRemoteList(TestWeb):
     def test_list_and_partial_delete_via_api(self):
         for i in range(4):
@@ -1266,3 +1300,19 @@ class TestPendingAct(TestWeb):
             self.assertEqual(r["done"], 0)
         self.assertTrue(os.path.exists(outside))
 
+
+
+class TestUpdateFileMode(unittest.TestCase):
+    def test_keeps_permissions(self):
+        if os.name == "nt":
+            self.skipTest("права POSIX")
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "config.toml")
+        open(p, "w").write('web_password = "x"\n')
+        os.chmod(p, 0o600)
+        cfgmod.update_file(p, {"web_port": 1})
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        p2 = os.path.join(d, "new.toml")
+        cfgmod.update_file(p2, {"web_port": 1})
+        self.assertEqual(os.stat(p2).st_mode & 0o777, 0o600)
+        shutil.rmtree(d)

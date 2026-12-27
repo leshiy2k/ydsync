@@ -2076,7 +2076,7 @@ async function renderIndexBox(box) {
   if (busy && tab === "set") idxTimer = setTimeout(() => renderIndexBox(box), 4000);
 }
 const setOpen = {};                      // какие группы настроек раскрыты: помним между перезагрузками списка
-async function loadSettings() {
+async function loadSettings(keepMsg) {
   const j = await api("/api/settings"), box = $("setbox"); setFields = j.fields; box.innerHTML = "";
   const grp = {};
   const groupBox = g => grp[g] || (grp[g] = (() => {
@@ -2085,7 +2085,7 @@ async function loadSettings() {
     d.addEventListener("toggle", () => { setOpen[g] = d.open; });
     box.append(d); return d;
   })());
-  $("setmsg").textContent = j.writable ? "Файл: " + j.config_path : "Файл настроек недоступен для записи: " + j.config_path;
+  if (!keepMsg) $("setmsg").textContent = j.writable ? "Файл: " + j.config_path : "Файл настроек недоступен для записи: " + j.config_path;
   for (const f of j.fields) {
     let inp;
     if (f.kind === "bool") { inp = h("input", {type: "checkbox"}); inp.checked = f.value === true || String(f.value).toLowerCase() === "true"; }
@@ -2093,7 +2093,23 @@ async function loadSettings() {
     else inp = h("input", {type: f.kind === "secret" ? "password" : "text", value: f.value, placeholder: f.kind === "secret" ? (f.set ? "задан, пусто: не менять" : "не задан") : ""});
     inp.id = "f_" + f.key; inp.disabled = !!f.locked || !j.writable;
     const pick = f.pick && j.writable ? h("button", {text: "Обзор…", on: {click: () => pickFolder(f, inp)}}) : null;
-    groupBox(f.group || "Прочее").append(h("div", {class: "fld"}, h("label", {text: f.label + (f.restart ? " ⟳" : "")}), inp, pick,
+    let tlsb = null;
+    if (f.tls && j.writable && !f.locked) {
+      const fi = h("input", {type: "file", style: "display:none", accept: ".crt,.cer,.pem,.key"});
+      fi.addEventListener("change", async () => {
+        const file = fi.files[0]; if (!file) return;
+        try {
+          const r = await fetch("/api/tls_upload?kind=" + f.tls, {method: "POST", headers: {"X-YD": "1"}, body: file});
+          const jj = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(jj.error || r.status);
+          inp.value = jj.path;
+          $("setmsg").textContent = "Файл загружен: " + jj.path + ". Нажми «Сохранить» и перезапусти демон." + (jj.check ? " " + jj.check : "");
+        } catch (e) { $("setmsg").textContent = "Ошибка: " + e.message; }
+        fi.value = "";
+      });
+      tlsb = h("span", {}, h("button", {text: "Выбрать файл…", on: {click: () => fi.click()}}), fi);
+    }
+    groupBox(f.group || "Прочее").append(h("div", {class: "fld"}, h("label", {text: f.label + (f.restart ? " ⟳" : "")}), inp, pick, tlsb,
       f.locked ? h("small", {class: "lock", text: f.locked}) : (f.hint ? h("small", {text: f.hint}) : null)));
   }
   const ix = h("details", {class: "sgrp"}, h("summary", {text: "Чтение всего диска"}));
@@ -2115,7 +2131,7 @@ $("setsave").addEventListener("click", async () => {
     const r = await api("/api/settings", {values, mirror_action: action});
     if (r.moving) { $("setmsg").textContent = "Идёт перенос папки зеркала, следи за статусом сверху. После переноса демон перезапустится."; refreshStatus(); return; }
     $("setmsg").textContent = r.changed.length ? "Сохранено: " + r.changed.join(", ") + (r.restart_required.length ? ". Для вступления в силу (⟳) нужен перезапуск демона: " + r.restart_required.join(", ") : ". Применено сразу.") : "Изменений нет.";
-    loadSettings();
+    loadSettings(true);
   } catch (e) { $("setmsg").textContent = "Ошибка: " + e.message; }
 });
 $("setrestart").addEventListener("click", async () => {
