@@ -312,7 +312,13 @@ async function waitRestart(where) {
         const j = await r.json().catch(() => ({}));
         if (down || (j.boot !== undefined && j.boot !== window.pageBoot)) { location.reload(); return; }
       } else down = true;
-    } catch (e) { down = true; }
+    } catch (e) {
+      down = true;
+      if (sec >= 6 && sec % 3 === 0) {                           // после смены настроек HTTPS демон мог переехать на другую схему того же порта
+        const alt = (location.protocol === "https:" ? "http:" : "https:") + "//" + location.host + "/api/status";
+        try { await fetch(alt, {mode: "no-cors", cache: "no-store"}); location.href = alt.replace("/api/status", "/"); return; } catch (e2) { /* ещё не поднялся */ }
+      }
+    }
     await new Promise(r => setTimeout(r, 1000));
   }
   window.restarting = false;
@@ -1639,8 +1645,8 @@ document.addEventListener("keydown", ev => {
 });
 
 // ---------- открытие файлов ----------
-const dismissed = new Set(), autoOpen = new Set(), opened = new Set();
-let jobTimer = null;
+const dismissed = new Set(), autoOpen = new Set(), opened = new Set(), finishedAt = new Map();
+let jobTimer = null, jobHide = null;
 async function openFile(e) {
   try { const r = await api("/api/open", {path: e.path}); autoOpen.add(r.id); pollJobs(); } catch (x) { alert(x.message); }
 }
@@ -1648,8 +1654,15 @@ function fileUrl(p, dl) { return "/api/file?path=" + encodeURIComponent(p) + (dl
 async function pollJobs() {
   let j; try { j = (await api("/api/jobs")).jobs; } catch (e) { return; }
   const box = $("jobs"); box.innerHTML = "";
+  let nextHide = 0;
   for (const x of j) {
     if (dismissed.has(x.id)) continue;
+    if (x.state !== "running") {                               // готовые карточки сами пропадают: «готово» через 10 с, ошибка и отмена через 20 с
+      if (!finishedAt.has(x.id)) finishedAt.set(x.id, Date.now());
+      const left = finishedAt.get(x.id) + (x.state === "done" ? 10000 : 20000) - Date.now();
+      if (left <= 0) { dismissed.add(x.id); continue; }
+      nextHide = nextHide ? Math.min(nextHide, left) : left;
+    }
     const pct = x.size ? Math.min(100, x.done * 100 / x.size) : (x.state === "done" ? 100 : 0);
     const card = h("div", {class: "job"});
     card.append(h("div", {class: "r"}, h("b", {text: x.name}), h("span", {class: "chip", text: x.state === "running" ? fmt(x.done) + " из " + fmt(x.size) : ({done: "готово", cancelled: "отменено", error: "ошибка"})[x.state]})));
@@ -1665,6 +1678,8 @@ async function pollJobs() {
     }
     box.append(card);
   }
+  if (jobHide) { clearTimeout(jobHide); jobHide = null; }
+  if (nextHide) jobHide = setTimeout(pollJobs, nextHide + 50);
   const running = j.some(x => x.state === "running");
   if (running && !jobTimer) jobTimer = setInterval(pollJobs, 500);
   if (!running && jobTimer) { clearInterval(jobTimer); jobTimer = null; }
