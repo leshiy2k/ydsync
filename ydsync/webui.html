@@ -884,7 +884,7 @@ function renderTree() {
     });
     const si = e ? stIcon(e) : ["☁️", "Яндекс.Диск"];
     const row = h("div", {class: "tn" + (p === cur ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: p},
-      ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name}),
+      ar, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0]}), h("span", {class: "nm", text: name, title: name}),
       e && e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null,
       e && e.scanned && e.bytes ? h("span", {class: "tsz", text: (e.incomplete ? "≥ " : "") + fmt(e.bytes)}) : null);
     row.addEventListener("click", () => go(p));
@@ -1001,7 +1001,7 @@ function rowEl(e, i) {
   const si = stIcon(e);
   const cut = clip && clip.mode === "cut" && clip.paths.includes(e.path);
   const row = h("div", {class: "xr" + (sel.has(e.path) ? " xs" : "") + (cut ? " cut" : ""), title: tip(e), draggable: true},
-    h("div", {class: "xn"}, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0], title: si[1]}), h("span", {text: e.type === "dir" ? "📁 " : "📄 "}), h("span", {class: "nm", text: e.name}), e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null, e.public ? h("span", {class: "lnk", text: " 🔗", title: "Есть публичная ссылка"}) : null,
+    h("div", {class: "xn"}, h("span", {class: "st" + (si[2] ? " " + si[2] : ""), text: si[0], title: si[1]}), h("span", {text: e.type === "dir" ? "📁 " : "📄 "}), h("span", {class: "nm", text: e.name, title: e.name}), e.place ? h("span", {class: "lnk", text: " 📍", title: "Хранится в: " + e.place}) : null, e.public ? h("span", {class: "lnk", text: " 🔗", title: "Есть публичная ссылка"}) : null,
       e.folder ? h("span", {class: "fld2", text: e.folder, title: e.folder}) : null),
     h("div", {class: "xc r", text: szText(e), title: e.type === "dir" && e.scanned && e.incomplete ? "Не все вложенные папки ещё прочитаны, размер неполный" : ""}), h("div", {class: "xc", text: typeOf(e)}), h("div", {class: "xc", text: fmtDate(e.modified)}));
   row.dataset.path = e.path;
