@@ -1,4 +1,5 @@
 """Engine: обход облака: чтение папок, исчезнувшее в облаке, отложенное удаление."""
+import collections
 import itertools
 import json
 import os
@@ -283,7 +284,61 @@ class ScanMixin(_Base):
         if not start or now - start > ttl:
             start = now
             self.db.meta_set("walk_start", start)
+            self.db.meta_set("recheck", "")          # новый обход сам прочитает всё: старая перепроверка не нужна
+            self._recheck = None
             self.walk_done = set()
             return
         self.walk_done = {r["path"] for r in self.db.q("SELECT path FROM dirs WHERE scanned>=?", (start,))}
         log.info("полный обход: продолжаю, уже прочитано папок: %d", len(self.walk_done))
+
+    # ---------- перепроверка папок после долгого обхода ----------
+    def recheck_arm(self, walk_start: float):
+        """Обход закончен. Если он шёл дольше walk_recheck_hours, папки, прочитанные раньше этого срока, за время обхода
+        могли измениться в облаке (удаления и переименования быстрый путь не видит): их надо прочитать ещё раз.
+        Запоминаем только границы времени: прочитанная повторно папка получает новую метку и из выборки уходит сама."""
+        hours = int(self.cfg.get("walk_recheck_hours") or 0)
+        now = time.time()
+        if hours <= 0 or not walk_start or now - walk_start <= hours * 3600:
+            return
+        self.db.meta_set("recheck", json.dumps([walk_start, now - hours * 3600]))
+        self._recheck = None
+        log.info("перепроверка: обход шёл дольше %d ч, папки, прочитанные раньше, будут прочитаны ещё раз", hours)
+
+    def recheck_step(self, budget: float = 240.0):
+        """Читает порцию папок из очереди перепроверки (сначала те, что есть на устройстве), не дольше budget секунд."""
+        raw = self.db.meta_get("recheck", "")
+        if not raw or self.dry or self.fatal or self.interrupt.is_set():
+            return
+        try:
+            lo, hi = json.loads(raw)
+        except (ValueError, TypeError):
+            self.db.meta_set("recheck", "")
+            return
+        if self._recheck is None:
+            rows = self.db.q("SELECT d.path FROM dirs d JOIN nodes n ON n.path=d.path AND n.type='dir' "
+                             "WHERE d.scanned>=? AND d.scanned<?", (lo, hi))
+            paths = [r["path"] for r in rows if self.descend(r["path"])]
+
+            def key(p):
+                try:
+                    local = os.path.isdir(self.local_path(p))
+                except (ValueError, OSError):
+                    local = False
+                return (0 if local else 1, p)
+            paths.sort(key=key)
+            self._recheck = collections.deque(paths)
+            self._recheck_total = len(paths)
+            log.info("перепроверка: папок к повторному чтению %d", len(paths))
+        self.phase = "перепроверка папок"
+        t0 = time.time()
+        while self._recheck and time.time() - t0 < budget and not self.interrupt.is_set() and not self.fatal:
+            batch = [self._recheck.popleft() for _ in range(min(100, len(self._recheck)))]
+            errs = self.errors
+            self.scan([(p, False) for p in batch])
+            if self.interrupt.is_set() or self.fatal or self.errors > errs:
+                self._recheck.extendleft(reversed(batch))      # не дочитали: вернём в очередь
+                break
+        if not self._recheck and not self.interrupt.is_set() and not self.fatal:
+            self.db.meta_set("recheck", "")
+            self._recheck = None
+            log.info("перепроверка папок завершена")

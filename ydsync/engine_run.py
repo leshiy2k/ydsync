@@ -131,7 +131,9 @@ class RunMixin(_Base):
             self.stop_stream()
         if full and not self.errors and not self.interrupt.is_set() and not self.fatal:
             self.db.meta_set("last_full", time.time())
+            walk_started = float(self.db.meta_get("walk_start", 0) or 0)
             self.db.meta_set("walk_start", 0)               # проход завершён целиком
+            self.recheck_arm(walk_started)
             log.info("полный обход облака завершён")
         elif full:
             log.info("полный обход не завершён (ошибок: %d, прерван: %s, критическая ошибка: %s): отметка не ставится, продолжу",
@@ -154,6 +156,8 @@ class RunMixin(_Base):
                 log.exception("проверка правил выбора")
         self.phase = "загрузка"
         self.reconcile()
+        if not full and not self.errors:
+            self.recheck_step()
         if self.index_state in ("pending", "running") and not self.interrupt.is_set() and not self.fatal:
             self.run_index_all()
         self.phase = "очистка"

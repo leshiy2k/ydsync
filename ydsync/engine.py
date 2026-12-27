@@ -1,3 +1,5 @@
+import collections
+from typing import Optional
 import json
 import os
 import posixpath
@@ -66,6 +68,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.rules_dirty = True         # в облаке что-то пропало: пора проверить правила выбора и закрепления
         self.rules_checked = 0.0
         self._compact_at = 0.0
+        self._recheck: Optional[collections.deque] = None   # папки, ждущие перепроверки после долгого обхода
         self.need_login = False
         self.lu_seen = set()
         self.lu_fail = 0

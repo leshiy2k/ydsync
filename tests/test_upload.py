@@ -1587,6 +1587,35 @@ class TestScanPriority(Up):
         self.assertEqual(order, ["/pr", "/pr/c", "/pr/d", "/pr/a", "/pr/b"])
 
 
+class TestRecheckAfterWalk(Up):
+    def test_old_dirs_are_reread_after_long_walk(self):
+        """После обхода, шедшего дольше срока, папки, прочитанные в его начале, читаются ещё раз и видят удаления в облаке."""
+        eng = self.eng
+        self.fake.put("/a/rc/a/f.txt", b"1")
+        self.fake.put("/a/rc/b/g.txt", b"2")
+        self.cycle()
+        now = time.time()
+        eng.db.flush()
+        eng.db.x("UPDATE dirs SET scanned=? WHERE path=?", (now - 30 * 3600, "/a/rc/a"))   # прочитана в начале долгого обхода
+        eng.cfg["walk_recheck_hours"] = 24
+        eng.recheck_arm(now - 40 * 3600)                    # обход шёл 40 ч
+        self.assertTrue(eng.db.meta_get("recheck", ""))
+        self.assertTrue(eng.db.children("/a/rc/a"))
+        self.fake.delete("/a/rc/a/f.txt")                     # пока шёл обход, файл удалили в облаке
+        eng.recheck_step()
+        self.assertFalse(eng.db.children("/a/rc/a"))        # удаление в облаке замечено
+        self.assertEqual(eng.db.meta_get("recheck", ""), "")   # очередь пуста, отметка снята
+        self.assertTrue(eng.db.children("/a/rc/b"))              # свежая папка не читалась повторно и осталась
+
+    def test_short_walk_does_not_arm(self):
+        self.eng.cfg["walk_recheck_hours"] = 24
+        self.eng.recheck_arm(time.time() - 3600)
+        self.assertEqual(self.eng.db.meta_get("recheck", ""), "")
+        self.eng.cfg["walk_recheck_hours"] = 0
+        self.eng.recheck_arm(time.time() - 100 * 3600)
+        self.assertEqual(self.eng.db.meta_get("recheck", ""), "")
+
+
 class TestArchiveAlert(Up):
     def test_alert_when_many_archived_and_ack(self):
         for i in range(6):
