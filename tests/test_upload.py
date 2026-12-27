@@ -2661,3 +2661,24 @@ class TestMissKind(unittest.TestCase):
         self.assertEqual(k(1000.0 + 2000, 1000.0), "расхождение до часа")
         self.assertEqual(k(1000.0 + 50000, 1000.0), "расхождение до суток")
         self.assertEqual(k(1000.0 + 500000, 1000.0), "расхождение больше суток")
+
+
+class TestConfirmKind(Up):
+    def test_new_folder_pass_does_not_cancel_confirmation_for_full_pass(self):
+        """Разрешение дано на большой полный проход; короткий проход по новым папкам (во время обхода облака)
+        не должен его гасить, иначе после обхода плашка вернётся."""
+        self.eng.up.blocked_kind = "full"
+        self.eng.up.confirm_upload()
+        self.assertTrue(self.eng.up.ok_big_upload)
+        self.eng.up._upload_done("new")
+        self.assertTrue(self.eng.up.ok_big_upload)
+        self.eng.up._upload_done("full")
+        self.assertFalse(self.eng.up.ok_big_upload)
+
+    def test_full_pass_does_not_cancel_confirmation_for_new_folders(self):
+        self.eng.up.blocked_kind = "new"
+        self.eng.up.confirm_upload()
+        self.eng.up._upload_done("full")
+        self.assertTrue(self.eng.up.ok_big_upload)
+        self.eng.up._upload_done("new")
+        self.assertFalse(self.eng.up.ok_big_upload)

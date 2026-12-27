@@ -103,6 +103,7 @@ class Uploader:
         self.gone_first = {}           # путь -> когда впервые не нашли на NAS
         self.held = set()              # удаления, ждущие подтверждения
         self.blocked_upload = 0
+        self.blocked_kind = "full"     # какой проход поставил плашку «к выгрузке»: full (полный) или new (новые папки)
         self.blocked_up_delete = 0
         self.pending = {"new": 0, "mod": 0, "gone": 0}
         self.last_scan = 0.0
@@ -121,9 +122,17 @@ class Uploader:
     def confirm_upload(self):
         n = max(self.blocked_upload, self.pending.get("new", 0) + self.pending.get("mod", 0))
         self.eng.db.meta_set("confirm_upload_n", n)      # разрешено столько файлов, сколько человек видел на плашке
+        self.eng.db.meta_set("confirm_upload_kind", self.blocked_kind)   # какой проход упёрся в лимит: его же проход и погасит разрешение
         self.ok_big_upload = True
         self.blocked_upload = 0                 # плашка уходит сразу; если проход снова упрётся в лимит, вернётся
         self.eng.request_cycle()
+
+    def _upload_done(self, kind):
+        """Подтверждённая партия кончилась. Гасит разрешение только тот вид прохода, которому оно давалось: короткий проход по новым
+        папкам (во время обхода облака) не должен отменять разрешение на большой полный проход."""
+        k = self.eng.db.meta_get("confirm_upload_kind", "") or ""
+        if k in ("", kind):
+            self.ok_big_upload = False
 
     def upload_allowed(self, n):
         """Можно ли выгружать n файлов за проход: обычный лимит, либо подтверждённое человеком число (плюс обычный запас).
@@ -264,10 +273,11 @@ class Uploader:
         todo_up = new + mod
         if not self.upload_allowed(len(todo_up)):
             self.blocked_upload = len(todo_up)
+            self.blocked_kind = "full"
             log.error("к выгрузке %d файлов, это больше max_upload=%d; подтверди в веб-интерфейсе", len(todo_up), cfg["max_upload"])
             todo_up = []
-        elif len(todo_up) <= cfg["max_upload"]:
-            self.ok_big_upload = False          # разрешение гаснет, когда большая партия кончилась; пока идёт, переживает перезапуск
+        elif full and len(todo_up) <= cfg["max_upload"]:
+            self._upload_done("full")           # разрешение гаснет, когда большая партия кончилась; пока идёт, переживает перезапуск
         # --- удаления с выдержкой ---
         now = time.time()
         grace = cfg["upload_grace_minutes"] * 60
@@ -370,17 +380,18 @@ class Uploader:
 
         visit("/")
         if not new and not self.new_dirs:
-            self.ok_big_upload = False                  # подтверждённая партия кончилась
+            self._upload_done("new")                    # подтверждённая партия кончилась
             return
         self.make_empty_dirs()
         if not self.upload_allowed(len(new)):
             self.blocked_upload = len(new)
+            self.blocked_kind = "new"
             log.error("к выгрузке %d файлов в новых папках, это больше max_upload=%d; подтверди в веб-интерфейсе", len(new), cfg["max_upload"])
             self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
             self.pending_ver += 1
             return
         if len(new) <= cfg["max_upload"]:
-            self.ok_big_upload = False
+            self._upload_done("new")
         self.blocked_upload = 0
         log.info("новые папки, которых нет в облаке: выгружаю %d файлов, не дожидаясь полного обхода облака", len(new))
         self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
