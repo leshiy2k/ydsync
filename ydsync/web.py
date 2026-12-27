@@ -259,6 +259,15 @@ class App:
             items.append({"path": p, "size": r["size"] if r is not None else None})
         return {"total": len(paths), "truncated": len(paths) > limit, "items": items, "policy": self.cfg.get("on_unselect")}
 
+    def up_delete_list(self, limit=20000):
+        """Файлы, пропавшие на устройстве, удаление которых в облаке ждёт решения (больше max_upload_delete)."""
+        paths = sorted(self.eng.up.held)
+        items = []
+        for p in paths[:limit]:
+            r = self.db.local_get(p)
+            items.append({"path": p, "size": r["size"] if r is not None else None})
+        return {"total": len(paths), "truncated": len(paths) > limit, "items": items}
+
     def held_list(self, limit=20000):
         """Файлы, удалённые в облаке и оставленные на устройстве защитой max_delete."""
         paths = sorted(self.eng.held_remote())
@@ -1728,6 +1737,8 @@ def make_handler(app, user, password):
                     return self._serve(ap, parts[-1], q.get("dl", ["0"])[0] == "1")
                 if u.path in ("/api/trash/clear", "/api/archive/clear"):
                     return self._send(200, app.bg_state("trash_clear" if "trash" in u.path else "archive_clear"))
+                if u.path == "/api/up_delete_list":
+                    return self._send(200, app.up_delete_list())
                 if u.path == "/api/held_remote_list":
                     return self._send(200, app.held_list())
                 if u.path == "/api/blocked_delete":

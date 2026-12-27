@@ -1316,3 +1316,11 @@ class TestUpdateFileMode(unittest.TestCase):
         cfgmod.update_file(p2, {"web_port": 1})
         self.assertEqual(os.stat(p2).st_mode & 0o777, 0o600)
         shutil.rmtree(d)
+
+
+class TestUpDeleteList(TestWeb):
+    def test_lists_held_paths_with_sizes(self):
+        self.app.eng.up.held |= {"/a/y.txt", "/a/x.txt"}
+        j = self.get("/api/up_delete_list")
+        self.assertEqual(j["total"], 2)
+        self.assertEqual([i["path"] for i in j["items"]], ["/a/x.txt", "/a/y.txt"])

@@ -244,6 +244,8 @@ class Uploader:
             restoring = set(self.held) | set(self.gone_first)
             self.held.clear()
             self.gone_first.clear()
+            for rp in restoring:
+                self.eng.db.local_del(rp)             # «был у нас» больше не считаем: их скачает reconcile, а не примет за удалённые
             self.blocked_up_delete = 0
         self.new_dirs = {}
         adopt_only = not cfg.get("upload_enabled")

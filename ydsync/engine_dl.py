@@ -93,7 +93,7 @@ class DownloadMixin(_Base):
             p = it["path"]
             try:
                 r = {"path": p, "md5": it["md5"], "size": it["size"], "modified": it["modified"]}
-                if not self.wanted(p) or self.up.skip_download(p) or self.is_synced(r):
+                if not self.wanted(p) or self.up.skip_download(p) or self.deleted_on_device(r) or self.is_synced(r):
                     self.db.dlq_del(p)
                 elif self.fail_wait(p):
                     self.db.dlq_del(p)                  # отдыхает после неудач, вернётся по сроку
@@ -205,6 +205,27 @@ class DownloadMixin(_Base):
         return len(paths)
 
     # ---------- скачивание ----------
+    def deleted_on_device(self, r):
+        """Файл раньше был у нас на устройстве (запись «local» с тем же содержимым, что сейчас в облаке), а теперь его там нет:
+        значит, его убрали руками уже после прохода выгрузки. Скачивать заново нельзя. Ставим пометку «удалён»: дальше удаление
+        в облаке пройдёт обычным порядком (выдержка, лимит max_upload_delete). Только когда выгрузка включена и зеркало на месте."""
+        if not self.cfg.get("upload_enabled") or self.dry:
+            return False
+        p = r["path"]
+        if p in self.fsn:                       # имя на устройстве отличается от правила (длинное, регистр): путь мог только что смениться
+            return False
+        loc = self.db.local_get(p)
+        if loc is None or not r["md5"] or loc["md5"] != r["md5"]:
+            return False
+        try:
+            lp = self.local_path(p)
+            if os.path.lexists(lp) or not os.path.isdir(self.place_of(p)[1]):
+                return False
+        except (ValueError, OSError):
+            return False
+        self.up.gone_first.setdefault(p, time.time())
+        return True
+
     def is_synced(self, r):
         p = r["path"]
         lp = self.local_path(p)
@@ -400,8 +421,14 @@ class DownloadMixin(_Base):
                 if self.fatal or self.interrupt.is_set():
                     break
                 p = r["path"]
-                if not self.wanted(p) or self.up.skip_download(p) or self.is_synced(r) or self.fail_wait(p):
+                if self.up.skip_download(p) or self.deleted_on_device(r):
+                    self.db.dlq_del(p)              # качать нельзя: изменён или удалён на устройстве, решит выгрузка; в очереди не держим
+                    continue
+                if not self.wanted(p) or self.is_synced(r) or self.fail_wait(p):
                     continue                        # ❌-файл ждёт своего срока повтора, а не пробуется при каждом проходе
+                if self.local_changed(p, self.local_path(p)):
+                    self.db.dlq_del(p)              # изменён на устройстве: поверх не качаем, решит выгрузка
+                    continue
                 batch.append((p, r["md5"], r["size"], r["modified"]))
                 if len(batch) >= 500:
                     self.download_batch(batch)

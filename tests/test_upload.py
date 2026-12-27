@@ -5,6 +5,7 @@ import shutil
 import sys
 import time
 import unittest
+from unittest import mock
 from ydsync.api import ApiError
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -2747,5 +2748,40 @@ class TestChangedFileLeavesQueue(Up):
         self.fake.put("/a/x.txt", b"cloud newer version")
         self.cycle(2)
         self.assertEqual(open(self.lp("/a/x.txt"), "rb").read(), b"local edit")     # поверх не скачали
+        for _ in range(50):                                                          # поток скачивания может ещё дочищать очередь
+            if not self.eng.db.dlq_has("/a/x.txt"):
+                break
+            time.sleep(0.1)
         self.assertFalse(self.eng.db.dlq_has("/a/x.txt"))                            # и в очереди не висит
         self.assertEqual(self.eng.db.dlq_stats()[0], 0)
+
+
+class TestDeletedDuringWalk(Up):
+    def test_file_removed_after_upload_pass_is_not_downloaded_again(self):
+        self.cfg["upload_grace_minutes"] = 10
+        os.remove(self.lp("/a/x.txt"))
+        up = self.eng.up
+        with mock.patch.object(up, "run", lambda *a, **k: None):         # удалили уже после прохода выгрузки: обход облака идёт дальше
+            self.cycle()
+        self.assertFalse(os.path.exists(self.lp("/a/x.txt")))           # заново не скачан
+        self.assertIn("/a/x.txt", up.gone_first)
+        self.assertEqual(self.eng.db.dlq_stats()[0], 0)
+        self.cfg["upload_grace_minutes"] = 0
+        self.cycle()                                                      # обычный проход выгрузки доводит удаление до облака
+        self.assertIn("/a/x.txt", [t[0] for t in self.fake.trashed])
+        self.assertFalse(os.path.exists(self.lp("/a/x.txt")))
+
+    def test_missing_mirror_is_not_a_deletion(self):
+        import shutil
+        shutil.move(self.m, self.m + ".away")
+        try:
+            r = {"path": "/a/x.txt", "md5": self.eng.db.local_get("/a/x.txt")["md5"], "size": 3, "modified": ""}
+            self.assertFalse(self.eng.deleted_on_device(r))
+        finally:
+            shutil.move(self.m + ".away", self.m)
+
+    def test_upload_disabled_still_redownloads(self):
+        self.cfg["upload_enabled"] = False
+        os.remove(self.lp("/a/x.txt"))
+        self.cycle()
+        self.assertTrue(os.path.exists(self.lp("/a/x.txt")))

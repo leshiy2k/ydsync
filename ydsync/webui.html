@@ -448,7 +448,8 @@ async function refreshStatus() {
   if (u.blocked_delete) b.append(h("div", {class: "banner"},
     "На устройстве пропало " + u.blocked_delete + " файлов, удалить их в облаке (корзина)? Больше лимита max_upload_delete. ",
     h("button", {text: "Удалить в облаке", on: {click: async () => { if (confirm("Отправить " + u.blocked_delete + " файлов в корзину Диска?")) { await api("/api/up_confirm", {what: "delete"}); refreshStatus(); } }}}), " ",
-    h("button", {text: "Восстановить на устройстве", on: {click: async () => { await api("/api/up_confirm", {what: "restore"}); refreshStatus(); }}})));
+    h("button", {text: "Восстановить на устройстве", on: {click: async () => { await api("/api/up_confirm", {what: "restore"}); refreshStatus(); }}}), " ",
+    h("button", {text: "Показать список", on: {click: () => showUpDelete()}})));
   if (s.archive_alert) b.append(h("div", {class: "banner"},
     "За сутки в архив ушло " + s.archive_alert.n + " файлов (порог " + s.archive_alert.limit + "). Если это неожиданно, проверь журнал и верни файлы из архива" +
     (s.archive_alert.keep_days ? ": архив хранится " + s.archive_alert.keep_days + " дн., потом очистится. " : ". "),
@@ -705,6 +706,39 @@ async function showBlockedDelete(kind) {
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
   upd();
+}
+async function showUpDelete() {
+  let j;
+  try { j = await api("/api/up_delete_list"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
+  const old = $("udbox"); if (old) old.remove();
+  if (!j.total) { refreshStatus(); return; }
+  const q = h("input", {placeholder: "Поиск по пути", style: "min-width:220px"});
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:4px 0"});
+  const draw = () => {
+    const t = q.value.trim().toLowerCase(), rows = t ? j.items.filter(x => x.path.toLowerCase().includes(t)) : j.items;
+    body.innerHTML = "";
+    if (!rows.length) body.append(h("div", {class: "empty", text: "Ничего не найдено"}));
+    for (const it of rows.slice(0, 2000)) {
+      const dir = it.path.slice(0, it.path.lastIndexOf("/")) || "/", name = it.path.slice(it.path.lastIndexOf("/") + 1);
+      body.append(h("div", {title: it.path, style: "display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:4px 14px;border-bottom:1px solid var(--line);font-size:13px"},
+        h("div", {style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"}, h("b", {text: name}), h("span", {class: "meta", text: "  " + dir})),
+        h("span", {class: "meta", text: it.size != null ? fmt(it.size) : ""})));
+    }
+    if (rows.length > 2000) body.append(h("div", {class: "meta", style: "padding:8px 14px", text: "Показаны первые 2000. Уточните поиск."}));
+  };
+  q.addEventListener("input", draw);
+  const box = h("div", {id: "udbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
+    h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
+      h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
+        h("b", {text: "Пропали на устройстве, удаление в облаке ждёт решения: " + j.total + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}), q,
+        h("span", {style: "flex:1"}),
+        h("button", {text: "Восстановить на устройстве", title: "Скачать эти файлы из облака обратно", on: {click: async () => { if (confirm("Скачать из облака обратно " + j.total + " файлов?")) { await api("/api/up_confirm", {what: "restore"}); box.remove(); refreshStatus(); } }}}),
+        h("button", {class: "pri", text: "Удалить в облаке", title: "Отправить в корзину Диска", on: {click: async () => { if (confirm("Отправить " + j.total + " файлов в корзину Диска?")) { await api("/api/up_confirm", {what: "delete"}); box.remove(); refreshStatus(); } }}}),
+        h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+      body));
+  box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
+  document.body.append(box);
+  draw();
 }
 async function showNameCollisions() {
   let j;
