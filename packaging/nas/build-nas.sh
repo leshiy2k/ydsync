@@ -54,7 +54,7 @@ find "$A" -name __pycache__ -prune -exec rm -rf {} +
 
 # --- ADM ---
 D=$W/adm
-mkdir -p "$D"; cp -a "$W/app/ydsync" "$D/ydsync"
+mkdir -p "$D"; cp -a "$W/app/ydsync/." "$D/"
 install -d "$D/CONTROL"
 sed "s/@VERSION@/$VER/" packaging/nas/adm/config.json > "$D/CONTROL/config.json"
 install -m 755 packaging/nas/adm/start-stop.sh packaging/nas/adm/post-install.sh packaging/nas/adm/pre-uninstall.sh "$D/CONTROL/"
