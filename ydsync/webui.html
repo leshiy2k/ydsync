@@ -610,10 +610,10 @@ async function showQueue() {
       const note = it.tries ? "попыток: " + it.tries + (it.wait ? ", следующая через " + fmtWait(it.wait) : "") + (it.err ? " · " + it.err : "") : "";
       const c = h("input", {type: "checkbox"}); c.checked = picked.has(it.path);
       c.addEventListener("change", () => { c.checked ? picked.add(it.path) : picked.delete(it.path); upd(); });
-      const nm = h("span", {style: "cursor:pointer", title: "Открыть папку в дереве", on: {click: () => { box.remove(); go(dir); }}},
+      const nm = h("span", {style: "cursor:pointer", title: it.path + "\nНажми, чтобы открыть папку в дереве", on: {click: () => { box.remove(); go(dir); }}},
         h("b", {text: name}), h("span", {class: "meta", text: "  " + dir}));
       body.append(h("div", {style: "display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:4px 14px;border-bottom:1px solid var(--line);font-size:13px"},
-        c, h("div", {style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: it.path}, nm),
+        c, h("div", {style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"}, nm),
         h("span", {class: "meta", text: fmt(it.size)}),
         note ? h("div", {class: "meta", style: "grid-column:2/4;color:var(--warn)", text: note}) : null));
     }
@@ -762,7 +762,7 @@ async function showPendingUp() {
     for (const p of files) {
       const c = h("input", {type: "checkbox"}); checks.set(p, c); fc.push(c);
       c.addEventListener("change", () => { dc.checked = fc.every(x => x.checked); upd(); });
-      sub.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c, h("span", {text: p.slice(p.lastIndexOf("/") + 1)})));
+      sub.append(h("label", {class: "meta", style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c, h("span", {text: p.slice(p.lastIndexOf("/") + 1), title: p})));
     }
     dc.addEventListener("change", () => { for (const c of fc) c.checked = dc.checked; upd(); });
     dirChecks.push([dc, fc]);
