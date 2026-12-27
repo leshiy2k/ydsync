@@ -125,6 +125,8 @@ class Uploader:
         approve: set = set()
         for ps in self.blocked_sets.values():
             approve |= {p for p in ps if p in self.pending_paths}
+        log.info("выгрузка: подтверждено человеком; на плашке %d, в списке ожидания %d, разрешено %d",
+                 sum(len(v) for v in self.blocked_sets.values()), len(self.pending_paths), len(approve))
         for k in self.blocked_sets:
             self.blocked_sets[k] = set()
         if approve:
@@ -144,6 +146,9 @@ class Uploader:
         limit = int(self.eng.cfg["max_upload"])
         approved = self.eng.db.upq_set() if self.eng.db.upq_count() else set()
         fresh = [x for x in items if x[0] not in approved]
+        if approved:
+            log.info("выгрузка (%s): к выгрузке %d, разрешено в базе %d, из них среди найденных %d, новых %d",
+                     kind, len(items), len(approved), len(items) - len(fresh), len(fresh))
         if len(fresh) <= limit:
             self.blocked_sets[kind] = set()
             return items
@@ -310,7 +315,9 @@ class Uploader:
         # --- выполнение ---
         self.do_uploads(todo_up)
         if full and not eng.interrupt.is_set():
-            eng.db.upq_keep_only({x[0] for x in new + mod})      # то, чего больше нет среди файлов к выгрузке, из очереди убираем
+            dropped = eng.db.upq_keep_only({x[0] for x in new + mod})      # то, чего больше нет среди файлов к выгрузке, из очереди убираем
+            if dropped:
+                log.info("выгрузка: из очереди разрешённых убрано %d (их нет среди файлов к выгрузке)", dropped)
         self.do_deletes(ready)
         if used_ok and eng.interrupt.is_set():
             self.ok_big_delete = True      # прервали посреди удалений: подтверждение не теряем, докончим в следующем проходе
