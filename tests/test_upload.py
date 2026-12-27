@@ -1562,6 +1562,31 @@ class TestArchiveClean(Up):
         self.assertTrue(os.path.exists(os.path.join(root, "2020-01-01")))
 
 
+class TestScanPriority(Up):
+    def test_local_dirs_are_read_first(self):
+        """Полный обход читает сначала папки, которые уже есть на устройстве, потом остальные."""
+        eng = self.eng
+        eng.cfg["scan_workers"] = 1
+        for d in ("a", "b", "c", "d"):
+            self.fake.put("/pr/%s/f.txt" % d, b"x")
+        os.makedirs(eng.local_path("/pr/c"), exist_ok=True)
+        os.makedirs(eng.local_path("/pr/d"), exist_ok=True)
+        order = []
+        real = eng.scan_dir
+
+        def spy(path, full, force=False):
+            order.append(path)
+            if path == "/pr":
+                return ["/pr/a", "/pr/b", "/pr/c", "/pr/d"]      # в облаке они идут в алфавитном порядке
+            return []
+        eng.scan_dir = spy
+        try:
+            eng.scan([("/pr", True)])
+        finally:
+            eng.scan_dir = real
+        self.assertEqual(order, ["/pr", "/pr/c", "/pr/d", "/pr/a", "/pr/b"])
+
+
 class TestArchiveAlert(Up):
     def test_alert_when_many_archived_and_ack(self):
         for i in range(6):

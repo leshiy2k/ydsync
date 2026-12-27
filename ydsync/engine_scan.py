@@ -1,4 +1,5 @@
 """Engine: обход облака: чтение папок, исчезнувшее в облаке, отложенное удаление."""
+import itertools
 import json
 import os
 import posixpath
@@ -170,13 +171,23 @@ class ScanMixin(_Base):
         """targets: список (путь, full). Обход параллельный, скорость задаёт общий RateLimiter."""
         if not targets:
             return
-        q: queue.Queue = queue.Queue()
+        # Очередь с приоритетом: сначала папки, которые уже есть на устройстве (там идёт синхронизация), потом остальные.
+        # Лимит запросов к API общий и на огромном Диске полный обход идёт десятки часов, поэтому порядок важен.
+        q: queue.PriorityQueue = queue.PriorityQueue()
+        seq = itertools.count()
+
+        def prio(path):
+            try:
+                return 0 if os.path.isdir(self.local_path(path)) else 1
+            except (ValueError, OSError):
+                return 1
+
         for t in targets:
-            q.put(t)
+            q.put((0, next(seq), t))                      # явно запрошенное идёт как пришло, до подпапок
 
         def work():
             while True:
-                t = q.get()
+                _, _, t = q.get()
                 if t is None:
                     q.task_done()
                     return
@@ -184,7 +195,7 @@ class ScanMixin(_Base):
                     if not self.fatal and not self.interrupt.is_set() and not self.index_cancel.is_set():
                         self.scan_cur[threading.get_ident()] = t[0]
                         for sub in self.scan_dir(*t):
-                            q.put((sub, True))
+                            q.put((prio(sub), next(seq), (sub, True)))
                 except Exception as e:
                     self.errors += 1
                     log.error("обход %s: %s", t[0], e)
@@ -200,7 +211,7 @@ class ScanMixin(_Base):
             th.start()
         q.join()
         for _ in ths:
-            q.put(None)
+            q.put((9, next(seq), None))
         for th in ths:
             th.join()
         self.db.flush()
