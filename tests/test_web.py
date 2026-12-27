@@ -854,6 +854,8 @@ class TestBlockedDeleteList(TestWeb):
 class TestConfirmingStatus(TestWeb):
     def test_status_has_confirming_flag(self):
         self.assertFalse(self.get("/api/status")["upload"]["confirming"])
+        self.eng.up.blocked_sets["full"] = {"/x/a.txt"}
+        self.eng.up.pending_paths = {"/x/a.txt"}
         self.post("/api/up_confirm", {"what": "upload"})
         self.assertTrue(self.get("/api/status")["upload"]["confirming"])
 

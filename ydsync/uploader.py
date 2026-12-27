@@ -94,7 +94,6 @@ class _Confirm:
 
 
 class Uploader:
-    ok_big_upload: Any = _Confirm("confirm_upload")
     ok_big_delete: Any = _Confirm("confirm_delete")
     restore: Any = _Confirm("confirm_restore")
 
@@ -103,7 +102,8 @@ class Uploader:
         self.gone_first = {}           # путь -> когда впервые не нашли на NAS
         self.held = set()              # удаления, ждущие подтверждения
         self.blocked_upload = 0
-        self.blocked_kind = "full"     # какой проход поставил плашку «к выгрузке»: full (полный) или new (новые папки)
+        self.kick = False              # человек подтвердил выгрузку: проход нужен сразу, не по расписанию
+        self.blocked_sets: dict = {"full": set(), "new": set()}   # неподтверждённые файлы, из-за которых стоит плашка «к выгрузке»
         self.blocked_up_delete = 0
         self.pending = {"new": 0, "mod": 0, "gone": 0}
         self.last_scan = 0.0
@@ -120,33 +120,37 @@ class Uploader:
 
     # ---------- управление из интерфейса ----------
     def confirm_upload(self):
-        n = max(self.blocked_upload, self.pending.get("new", 0) + self.pending.get("mod", 0))
-        self.eng.db.meta_set("confirm_upload_n", n)      # разрешено столько файлов, сколько человек видел на плашке
-        self.eng.db.meta_set("confirm_upload_kind", self.blocked_kind)   # какой проход упёрся в лимит: его же проход и погасит разрешение
-        self.ok_big_upload = True
-        self.blocked_upload = 0                 # плашка уходит сразу; если проход снова упрётся в лимит, вернётся
+        """«Выгрузить»: пути, которые человек видел на плашке (за вычетом убранных из списка), записываются в базу как разрешённые.
+        Они больше не считаются против max_upload ни после перезапуска, ни в следующих проходах; стираются по мере выгрузки."""
+        approve: set = set()
+        for ps in self.blocked_sets.values():
+            approve |= {p for p in ps if p in self.pending_paths}
+        for k in self.blocked_sets:
+            self.blocked_sets[k] = set()
+        if approve:
+            self.eng.db.upq_add(approve)
+        self.blocked_upload = 0                 # плашка уходит сразу; если появятся другие неподтверждённые файлы, вернётся
+        self.kick = True                        # ближайший проход выгрузки не ждёт расписания
         self.eng.request_cycle()
 
-    def _upload_done(self, kind):
-        """Подтверждённая партия кончилась. Гасит разрешение только тот вид прохода, которому оно давалось: короткий проход по новым
-        папкам (во время обхода облака) не должен отменять разрешение на большой полный проход."""
-        k = self.eng.db.meta_get("confirm_upload_kind", "") or ""
-        if k in ("", kind):
-            self.ok_big_upload = False
+    @property
+    def ok_big_upload(self):
+        """В базе есть разрешённые к выгрузке файлы, которые ещё не ушли."""
+        return self.eng.db.upq_count() > 0
 
-    def upload_allowed(self, n):
-        """Можно ли выгружать n файлов за проход: обычный лимит, либо подтверждённое человеком число (плюс обычный запас).
-        Файлов стало заметно больше, чем он подтверждал (после перезапуска, нового большого копирования): спрашиваем заново."""
+    def gate_upload(self, items, kind):
+        """Делит файлы к выгрузке на разрешённые человеком (лежат в базе) и новые. Если новых больше max_upload,
+        выгружаем только разрешённые, а новых показываем на плашке. Возвращает список к выгрузке."""
         limit = int(self.eng.cfg["max_upload"])
-        if n <= limit:
-            return True
-        if not self.ok_big_upload:
-            return False
-        try:
-            confirmed = int(float(self.eng.db.meta_get("confirm_upload_n", 0) or 0))
-        except (TypeError, ValueError):
-            confirmed = 0
-        return n <= confirmed + limit
+        approved = self.eng.db.upq_set() if self.eng.db.upq_count() else set()
+        fresh = [x for x in items if x[0] not in approved]
+        if len(fresh) <= limit:
+            self.blocked_sets[kind] = set()
+            return items
+        self.blocked_upload = len(fresh)
+        self.blocked_sets[kind] = {x[0] for x in fresh}
+        log.error("к выгрузке %d новых файлов, это больше max_upload=%d; подтверди в веб-интерфейсе", len(fresh), limit)
+        return [x for x in items if x[0] in approved]
 
     def confirm_delete(self):
         self.ok_big_delete = True
@@ -168,7 +172,7 @@ class Uploader:
         return p in self.gone_first or p in self.held or p in self.protect
 
     def should_run(self):
-        return self.due() or self.ok_big_upload or self.ok_big_delete or self.restore
+        return self.due() or self.kick or self.ok_big_delete or self.restore
 
     # ---------- один проход ----------
     def adopt_due(self):
@@ -228,6 +232,7 @@ class Uploader:
         if full:
             self.last_scan = time.time()
         self.errors = 0
+        self.kick = False
         if full:
             self.made_dirs.clear()      # папку могли удалить в облаке: кэш «уже создана» не должен переживать полный проход
         if not os.path.isdir(eng.root):
@@ -270,14 +275,7 @@ class Uploader:
         # --- защита от массовой выгрузки ---
         if full:
             self.blocked_upload = 0
-        todo_up = new + mod
-        if not self.upload_allowed(len(todo_up)):
-            self.blocked_upload = len(todo_up)
-            self.blocked_kind = "full"
-            log.error("к выгрузке %d файлов, это больше max_upload=%d; подтверди в веб-интерфейсе", len(todo_up), cfg["max_upload"])
-            todo_up = []
-        elif full and len(todo_up) <= cfg["max_upload"]:
-            self._upload_done("full")           # разрешение гаснет, когда большая партия кончилась; пока идёт, переживает перезапуск
+        todo_up = self.gate_upload(new + mod, "full")
         # --- удаления с выдержкой ---
         now = time.time()
         grace = cfg["upload_grace_minutes"] * 60
@@ -309,6 +307,8 @@ class Uploader:
             self.ok_big_delete = False
         # --- выполнение ---
         self.do_uploads(todo_up)
+        if full and not eng.interrupt.is_set():
+            eng.db.upq_keep_only({x[0] for x in new + mod})      # то, чего больше нет среди файлов к выгрузке, из очереди убираем
         self.do_deletes(ready)
         if used_ok and eng.interrupt.is_set():
             self.ok_big_delete = True      # прервали посреди удалений: подтверждение не теряем, докончим в следующем проходе
@@ -380,22 +380,19 @@ class Uploader:
 
         visit("/")
         if not new and not self.new_dirs:
-            self._upload_done("new")                    # подтверждённая партия кончилась
+            self.blocked_sets["new"] = set()
             return
         self.make_empty_dirs()
-        if not self.upload_allowed(len(new)):
-            self.blocked_upload = len(new)
-            self.blocked_kind = "new"
-            log.error("к выгрузке %d файлов в новых папках, это больше max_upload=%d; подтверди в веб-интерфейсе", len(new), cfg["max_upload"])
-            self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
-            self.pending_ver += 1
-            return
-        if len(new) <= cfg["max_upload"]:
-            self._upload_done("new")
-        self.blocked_upload = 0
-        log.info("новые папки, которых нет в облаке: выгружаю %d файлов, не дожидаясь полного обхода облака", len(new))
         self.pending_paths |= {n[0] for n in new} | set(self.new_dirs)
         self.pending_ver += 1
+        all_new = new
+        new = self.gate_upload(new, "new")
+        if len(new) < len(all_new):
+            self.pending_paths |= {n[0] for n in all_new}
+        else:
+            self.blocked_upload = 0
+        if new:
+            log.info("новые папки, которых нет в облаке: выгружаю %d файлов, не дожидаясь полного обхода облака", len(new))
         self.do_uploads(new)
 
     # ---------- поиск изменений ----------
@@ -689,6 +686,8 @@ class Uploader:
             for f in cf.as_completed(futs):
                 try:
                     r = f.result()
+                    if r:
+                        eng.db.upq_del([futs[f]])          # выгружено: из очереди разрешённых убираем
                     got = r if isinstance(r, str) else (sel_of[futs[f]] if r and futs[f] in sel_of else None)
                     if got:
                         autosel.add(got)

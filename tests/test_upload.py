@@ -164,6 +164,22 @@ class TestUpload(Up):
         self.cycle()
         self.assertEqual(len(self.fake.uploads), 4)
 
+    def test_mass_upload_approved_in_db_survive_restart_and_new_files_ask_again(self):
+        from ydsync import uploader
+        self.cfg["max_upload"] = 2
+        for i in range(4):
+            self.write("/a/n%d.txt" % i, b"n")
+        self.cycle()
+        self.assertEqual(self.eng.up.blocked_upload, 4)
+        self.eng.up.confirm_upload()
+        self.eng.up = uploader.Uploader(self.eng)            # перезапуск демона до выгрузки: в памяти пусто, в базе разрешённые
+        for i in range(3):
+            self.write("/a/m%d.txt" % i, b"m")                 # новые, их никто не подтверждал
+        self.cycle()
+        self.assertEqual(len(self.fake.uploads), 4)          # разрешённые ушли, новые три ждут
+        self.assertEqual(self.eng.up.blocked_upload, 3)      # плашка только про новые три
+        self.assertEqual(self.eng.db.upq_count(), 0)
+
     def test_modified_protected_while_blocked(self):
         self.cfg["max_upload"] = 1
         self.write("/a/x.txt", b"mine", mtime=time.time() + 100)
@@ -2473,7 +2489,7 @@ class TestNewDirBeforeFirstWalk(Up):
         self.assertFalse(self.eng.up.ok_big_upload)        # разрешение разовое
         self.assertEqual(self.eng.up.blocked_upload, 0)
 
-    def test_confirmation_is_tied_to_confirmed_count(self):
+    def test_approved_files_are_stored_and_not_asked_again(self):
         self.cfg["max_upload"] = 2
         for i in range(4):
             self.write("/zz/f%d.txt" % i, b"x%d" % i)
@@ -2482,21 +2498,33 @@ class TestNewDirBeforeFirstWalk(Up):
         self.eng.interrupt.clear()
         self.eng.cycle(full=False)
         self.assertEqual(self.eng.up.blocked_upload, 4)
-        self.eng.up.confirm_upload()                       # человек видел 4 файла
-        self.assertTrue(self.eng.up.upload_allowed(4))
-        self.assertTrue(self.eng.up.upload_allowed(6))     # естественный прирост в пределах обычного лимита
-        self.assertFalse(self.eng.up.upload_allowed(7))    # файлов стало заметно больше, чем он подтверждал
+        self.eng.up.confirm_upload()                       # человек видел эти 4 файла
+        self.assertEqual(self.eng.db.upq_set(), {"/zz/f%d.txt" % i for i in range(4)})   # лежат в базе, переживут перезапуск
+        for i in range(3):
+            self.write("/yy/g%d.txt" % i, b"y%d" % i)      # появились другие, неподтверждённые
+        self.eng.up.unindexed_last = 0.0
+        self.eng.interrupt.clear()
+        self.eng.cycle(full=False)
+        self.assertEqual(sorted(p for p in self.fake.files if p.startswith("/zz/")), ["/zz/f%d.txt" % i for i in range(4)])
+        self.assertFalse([p for p in self.fake.files if p.startswith("/yy/")])   # новых больше лимита: ждут
+        self.assertEqual(self.eng.up.blocked_upload, 3)    # на плашке только они, а не 7
+        self.assertEqual(self.eng.db.upq_set(), set())     # выгруженное из очереди стёрто
+
+    def test_upq_keep_only_drops_entries_that_left_the_list(self):
+        self.eng.db.upq_add(["/a", "/b", "/c"])
+        self.assertEqual(self.eng.db.upq_keep_only({"/a"}), 2)
+        self.assertEqual(self.eng.db.upq_set(), {"/a"})
+        self.assertEqual(self.eng.db.upq_count(), 1)
 
     def test_confirmation_survives_restart_and_expires(self):
         from ydsync import uploader
-        self.eng.up.confirm_upload()
         self.eng.up.confirm_delete()
         fresh = uploader.Uploader(self.eng)               # как после перезапуска демона: память пуста, база та же
-        self.assertTrue(fresh.ok_big_upload)
         self.assertTrue(fresh.ok_big_delete)
         self.assertFalse(fresh.restore)
-        fresh.ok_big_upload = False
-        self.assertFalse(uploader.Uploader(self.eng).ok_big_upload)
+        fresh.ok_big_delete = False
+        self.assertFalse(uploader.Uploader(self.eng).ok_big_delete)
+        self.eng.up.confirm_delete()
         self.eng.db.meta_set("confirm_delete", time.time() - uploader.CONFIRM_TTL - 5)
         self.assertFalse(uploader.Uploader(self.eng).ok_big_delete)   # старое разрешение не действует
 
@@ -2515,10 +2543,7 @@ class TestNewDirBeforeFirstWalk(Up):
         self.assertTrue(self.eng.up.confirming)            # вместо неё «решение принято, выполняется»
         self.eng.interrupt.clear()
         self.eng.cycle(full=False)
-        self.assertTrue(self.eng.up.confirming)            # партия выгружена, но разрешение живёт до следующего прохода
-        self.eng.interrupt.clear()
-        self.eng.cycle(full=False)
-        self.assertFalse(self.eng.up.confirming)
+        self.assertFalse(self.eng.up.confirming)           # партия выгружена, очередь разрешённых пуста
 
 
 class TestFilepart(Up):
@@ -2662,23 +2687,3 @@ class TestMissKind(unittest.TestCase):
         self.assertEqual(k(1000.0 + 50000, 1000.0), "расхождение до суток")
         self.assertEqual(k(1000.0 + 500000, 1000.0), "расхождение больше суток")
 
-
-class TestConfirmKind(Up):
-    def test_new_folder_pass_does_not_cancel_confirmation_for_full_pass(self):
-        """Разрешение дано на большой полный проход; короткий проход по новым папкам (во время обхода облака)
-        не должен его гасить, иначе после обхода плашка вернётся."""
-        self.eng.up.blocked_kind = "full"
-        self.eng.up.confirm_upload()
-        self.assertTrue(self.eng.up.ok_big_upload)
-        self.eng.up._upload_done("new")
-        self.assertTrue(self.eng.up.ok_big_upload)
-        self.eng.up._upload_done("full")
-        self.assertFalse(self.eng.up.ok_big_upload)
-
-    def test_full_pass_does_not_cancel_confirmation_for_new_folders(self):
-        self.eng.up.blocked_kind = "new"
-        self.eng.up.confirm_upload()
-        self.eng.up._upload_done("full")
-        self.assertTrue(self.eng.up.ok_big_upload)
-        self.eng.up._upload_done("new")
-        self.assertFalse(self.eng.up.ok_big_upload)

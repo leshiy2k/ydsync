@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS dirs(
 CREATE TABLE IF NOT EXISTS local(
   path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, synced_at REAL);
 CREATE TABLE IF NOT EXISTS noup(path TEXT PRIMARY KEY, size INTEGER, mtime REAL);
+CREATE TABLE IF NOT EXISTS upq(path TEXT PRIMARY KEY, t REAL);
 CREATE TABLE IF NOT EXISTS pins(path TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS fsnames(path TEXT PRIMARY KEY, name TEXT);
@@ -496,6 +497,28 @@ class DB:
 
     def noup_del(self, p: str) -> None:
         self.x("DELETE FROM noup WHERE path=?", (p,))
+
+    # ---- файлы, которые человек разрешил выгрузить (сверх лимита max_upload); стираются по мере выгрузки ----
+    def upq_add(self, paths) -> None:
+        now = time.time()
+        self.many("INSERT OR IGNORE INTO upq(path,t) VALUES(?,?)", [(p, now) for p in paths])
+
+    def upq_set(self) -> set:
+        return {r["path"] for r in self.qr("SELECT path FROM upq", fresh=True)}
+
+    def upq_count(self) -> int:
+        r = self.q("SELECT COUNT(*) AS n FROM upq", fresh=False)
+        return int(r[0]["n"]) if r else 0
+
+    def upq_del(self, paths) -> None:
+        self.many("DELETE FROM upq WHERE path=?", [(p,) for p in paths])
+
+    def upq_keep_only(self, keep: set) -> int:
+        """Убирает из очереди всё, чего больше нет среди файлов к выгрузке (выгружено, удалено, принято в облако)."""
+        gone = [p for p in self.upq_set() if p not in keep]
+        if gone:
+            self.upq_del(gone)
+        return len(gone)
 
     def node_put_now(self, row: tuple) -> None:
         self.put_nodes([row])

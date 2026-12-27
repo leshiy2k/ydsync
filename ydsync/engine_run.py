@@ -114,7 +114,7 @@ class RunMixin(_Base):
                 finally:
                     self.up.running = False
             elif (self.cfg.get("upload_enabled") and not first_walk_done and not self.dry and not self.fatal
-                  and not self.interrupt.is_set() and (self.up.unindexed_due() or self.up.ok_big_upload)):
+                  and not self.interrupt.is_set() and (self.up.unindexed_due() or self.up.kick)):
                 # индекс облака ещё неполный, обычная выгрузка ждёт; новые папки, которых в облаке заведомо нет, идут сразу
                 self.phase = "выгрузка новых папок"
                 self.up.running = True
