@@ -247,3 +247,45 @@ class TestPortainerCa(unittest.TestCase):
     def test_insecure_without_ca_does_not_verify(self):
         import ssl
         self.assertEqual(self._ctx(update_portainer_insecure=True).verify_mode, ssl.CERT_NONE)
+
+
+class TestAdmUpdate(unittest.TestCase):
+    def make_apk(self, d):
+        import subprocess
+        src = os.path.join(d, "src")
+        for sub in ("CONTROL", "bin", "lib"):
+            os.makedirs(os.path.join(src, sub))
+        open(os.path.join(src, "CONTROL", "config.json"), "w").write(
+            '{"general": {"package": "ydsync", "version": "9.9.9", "architecture": "x86-64"}}')
+        open(os.path.join(src, "CONTROL", "start-stop.sh"), "w").write("#!/bin/sh\n")
+        open(os.path.join(src, "bin", "ydsync-run"), "w").write("new")
+        open(os.path.join(src, "lib", "x.py"), "w").write("new")
+        apk = os.path.join(d, "t.apk")
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "..", "packaging", "nas", "mk_apk.py"), src, apk],
+                       check=True, capture_output=True)
+        return apk
+
+    def test_in_place_replace_keeps_nothing_old_and_updates_control(self):
+        import shutil
+        d = tempfile.mkdtemp()
+        try:
+            apk = self.make_apk(d)
+            root = os.path.join(d, "AppCentral", "ydsync")
+            os.makedirs(os.path.join(root, "bin"))
+            open(os.path.join(root, "bin", "ydsync-run"), "w").write("old")
+            open(os.path.join(root, "stale"), "w").write("x")
+            with mock.patch.object(U, "adm_root", return_value=root):
+                U.Updater({}, FakeDb())._install_adm(apk)
+            self.assertEqual(sorted(os.listdir(root)), ["CONTROL", "bin", "lib"])
+            self.assertEqual(open(os.path.join(root, "bin", "ydsync-run")).read(), "new")
+            self.assertIn("start-stop.sh", os.listdir(os.path.join(root, "CONTROL")))
+            self.assertFalse(os.path.exists(root + ".old") or os.path.exists(root + ".new"))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_kind_and_asset(self):
+        p = "/usr/local/AppCentral/ydsync/lib/ydsync/updater.py"
+        with mock.patch.object(U, "__file__", p), mock.patch("os.path.exists", return_value=False):
+            self.assertEqual(U.adm_root(), "/usr/local/AppCentral/ydsync")
+        a = U.pick_asset([{"name": "ydsync_0.41.4_x86-64.apk"}, {"name": "x.deb"}], "adm")
+        self.assertEqual(a["name"], "ydsync_0.41.4_x86-64.apk")

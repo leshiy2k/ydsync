@@ -29,7 +29,7 @@ REPO = "leshiy2k/ydsync"
 API = "https://api.github.com/repos/%s/releases/latest" % REPO
 PAGE = "https://github.com/%s/releases" % REPO
 DAY = 24 * 3600
-AUTO_KINDS = ("docker", "windows", "macos")      # deb и rpm просят пароль администратора: без человека не поставить
+AUTO_KINDS = ("docker", "windows", "macos", "adm")      # deb и rpm просят пароль администратора: без человека не поставить
 AUTO_RETRY = 6 * 3600                            # пауза между автоматическими попытками одной версии
 AUTO_TRIES = 3                                   # и их число: сломанный установщик не должен крутиться вечно
 
@@ -44,6 +44,13 @@ def is_newer(latest, current):
     return bool(a) and bool(b) and a > b
 
 
+def adm_root():
+    """Папка пакета Asustor ADM (/usr/local/AppCentral/ydsync), если мы запущены из неё, иначе пустая строка."""
+    here = os.path.abspath(__file__)
+    m = re.match(r"^(/usr/local/AppCentral/[^/]+)/lib/ydsync/", here)
+    return m.group(1) if m else ""
+
+
 def install_kind():
     """docker | windows | macos | deb | rpm | other"""
     if os.path.exists("/.dockerenv"):
@@ -52,6 +59,8 @@ def install_kind():
         return "windows" if getattr(sys, "frozen", False) else "other"
     if sys.platform == "darwin":
         return "macos"
+    if adm_root():
+        return "adm"
     if os.path.isdir("/usr/lib/ydsync/ydsync") and os.path.abspath(__file__).startswith("/usr/lib/ydsync/"):   # поставлен пакетом
         if shutil.which("dpkg"):
             return "deb"
@@ -73,7 +82,7 @@ def mac_app_path():
 
 
 def pick_asset(assets, kind):
-    pat = {"windows": r"-windows-setup\.exe$", "macos": r"-macos\.dmg$", "deb": r"\.deb$", "rpm": r"\.rpm$"}.get(kind)
+    pat = {"windows": r"-windows-setup\.exe$", "macos": r"-macos\.dmg$", "deb": r"\.deb$", "rpm": r"\.rpm$", "adm": r"_x86-64\.apk$"}.get(kind)
     if not pat:
         return None
     for a in assets or []:
@@ -135,7 +144,7 @@ class Updater:
             s = dict(self.state)
         kind = install_kind()
         newer = is_newer(s.get("latest"), __version__)
-        can = newer and (kind in ("windows", "deb", "rpm") and bool(s.get("asset")) or
+        can = newer and (kind in ("windows", "deb", "rpm", "adm") and bool(s.get("asset")) or
                          kind == "macos" and bool(s.get("asset")) and bool(mac_app_path()) or
                          kind == "docker" and bool(self.cfg.get("update_webhook") or self._portainer_ok()))
         return {"available": newer, "latest": s.get("latest", ""), "current": __version__, "kind": kind, "url": s.get("url", PAGE),
@@ -316,6 +325,52 @@ class Updater:
         subprocess.Popen(["/bin/bash", tmp, src, dest, mnt], start_new_session=True, close_fds=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _install_adm(self, apk):
+        """Обновление пакета ADM на месте: из .apk (ZIP с data.tar.gz) файлы приложения раскладываются рядом и подменяют
+        папку пакета целиком (CONTROL тоже обновляется). Работающий процесс держит старые файлы открытыми, до перезапуска это безопасно.
+        Запись в App Central остаётся прежней версии, это только ярлык."""
+        import tarfile
+        import zipfile
+        root = adm_root()
+        if not root:
+            raise RuntimeError("не определена папка пакета")
+        new, old = root + ".new", root + ".old"
+        for d in (new, old):
+            shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(new)
+        try:
+            with zipfile.ZipFile(apk) as z:
+                for member, dest in (("data.tar.gz", new), ("control.tar.gz", os.path.join(new, "CONTROL"))):
+                    os.makedirs(dest, exist_ok=True)
+                    with tarfile.open(fileobj=z.open(member), mode="r|gz") as t:
+                        for m in t:
+                            n = os.path.normpath(m.name)
+                            if n.startswith(("/", "..")) or not (m.isreg() or m.isdir() or m.issym()):
+                                continue
+                            m.uid = m.gid = 0
+                            m.uname = m.gname = ""
+                            t.extract(m, dest)
+            if not os.path.isfile(os.path.join(new, "bin", "ydsync-run")):
+                raise RuntimeError("в пакете нет bin/ydsync-run")
+            os.rename(root, old)
+            try:
+                os.rename(new, root)
+            except OSError:
+                os.rename(old, root)
+                raise
+        finally:
+            shutil.rmtree(new, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
+
+    def _restart_adm(self):
+        """Перезапуск через скрипт пакета в отдельном сеансе: он остановит этот процесс и запустит новый."""
+        ss = os.path.join(adm_root(), "CONTROL", "start-stop.sh")
+        if os.path.exists(ss):
+            subprocess.Popen(["/bin/sh", ss, "restart"], start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            self.restart()
+
     def _install(self, kind):
         try:
             if kind == "docker" and not self.cfg.get("update_webhook"):
@@ -346,6 +401,14 @@ class Updater:
                 return
             if kind == "macos":
                 self._install_mac(path)
+                return
+            if kind == "adm":
+                self.busy = "заменяю файлы пакета"
+                self._install_adm(path)
+                self.msg = "пакет обновлён, перезапускаюсь"
+                self.busy = "перезапуск"
+                time.sleep(1.5)
+                self._restart_adm()
                 return
             if kind == "deb":
                 cmd, manual = ["pkexec", "dpkg", "-i", path], "sudo apt install %s" % path
