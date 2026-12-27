@@ -2648,3 +2648,16 @@ class TestInstantPassDuringCycle(Up):
         th.join(2)
         self.assertFalse(th.is_alive())
         self.assertTrue(n and all(n))
+
+
+class TestMissKind(unittest.TestCase):
+    def test_kinds(self):
+        from ydsync.uploader import Uploader
+        k = Uploader.miss_kind
+        self.assertEqual(k(1000.0, None), "нет времени в облаке")
+        self.assertIn("совпало", k(1000.0, 1001.0))
+        self.assertEqual(k(1000.0, 1030.0), "расхождение до минуты")
+        self.assertIn("кратно часу", k(1000.0 + 18000, 1000.0))
+        self.assertEqual(k(1000.0 + 2000, 1000.0), "расхождение до часа")
+        self.assertEqual(k(1000.0 + 50000, 1000.0), "расхождение до суток")
+        self.assertEqual(k(1000.0 + 500000, 1000.0), "расхождение больше суток")

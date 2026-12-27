@@ -756,6 +756,7 @@ class Uploader:
         eng = self.eng
         from .engine import parse_ts
         adopted = 0
+        miss: dict = {}                                  # причина промаха быстрой сверки -> [сколько, пример]
         for d, items in by_dir.items():
             if len(incl) >= 2000:
                 eng.sel.add_includes(incl)               # пачками, а не по папке: запись в файл выбора дорогая
@@ -790,6 +791,12 @@ class Uploader:
                     if eng.cfg.get("adopt_fast") and ct is not None and abs(st.st_mtime - ct) <= 2.0:
                         same = True                      # размер и время совпали: без чтения (как adopt_fast при скачивании)
                     else:
+                        kind = self.miss_kind(st.st_mtime, ct)
+                        m = miss.setdefault(kind, [0, None])
+                        m[0] += 1
+                        if m[1] is None:
+                            m[1] = "%s (диск %s, облако %s)" % (p, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                                                                c.get("modified"))
                         if eng.cfg.get("adopt_fast") and eng.adopt_fast_miss < 5:
                             eng.adopt_fast_miss += 1
                             log.info("быстрая сверка не подошла, читаю файл: %s (на диске %s, в облаке %s, разница %s с)", p,
@@ -802,6 +809,7 @@ class Uploader:
                         t_log = time.time()
                         log.info("выгрузка: сверка с облаком: проверено %d из %d новых, принято %d, прочитано %.1f ГБ",
                                  seen, total, adopted, read_b / 1e9)
+                        self.log_miss(miss)
                     if not same:
                         keep.append(item)
                         continue
@@ -824,7 +832,33 @@ class Uploader:
                 log.exception("сворачивание выбора")
             log.info("выгрузка: %d файлов уже есть в облаке с тем же содержимым, беру под синхронизацию без выгрузки", adopted)
             eng.ev("взяты под синхронизацию без выгрузки", "/", "%d файлов уже были в облаке" % adopted)
+        self.log_miss(miss)
         return keep
+
+    @staticmethod
+    def miss_kind(mtime, ct):
+        """Почему размер совпал, а быстрая сверка по времени не подошла (для сводки в журнале)."""
+        if ct is None:
+            return "нет времени в облаке"
+        ad = abs(mtime - ct)
+        if ad <= 2.0:
+            return "время совпало (быстрая сверка выключена)"
+        if ad <= 60:
+            return "расхождение до минуты"
+        r = ad % 3600
+        if ad >= 1800 and min(r, 3600 - r) <= 2.0:
+            return "расхождение кратно часу (часовой пояс?)"
+        if ad <= 3600:
+            return "расхождение до часа"
+        if ad <= 86400:
+            return "расхождение до суток"
+        return "расхождение больше суток"
+
+    @staticmethod
+    def log_miss(miss):
+        if miss:
+            log.info("сверка по времени не подошла, по причинам: %s", "; ".join(
+                "%s: %d (пример %s)" % (k, v[0], v[1]) for k, v in sorted(miss.items(), key=lambda kv: -kv[1][0])))
 
     def _md5(self, lp):
         """md5 с ограничением скорости чтения (adopt_hash_mbps, МБ/с); None, если остановили."""
