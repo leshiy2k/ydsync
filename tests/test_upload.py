@@ -2490,6 +2490,21 @@ class TestNewDirBeforeFirstWalk(Up):
         self.assertFalse(self.eng.up.ok_big_upload)        # разрешение разовое
         self.assertEqual(self.eng.up.blocked_upload, 0)
 
+    def test_scoped_pass_does_not_wipe_banner_list(self):
+        """Точечный проход с малым числом файлов не стирает список плашки, собранный полным проходом: иначе «Выгрузить» ничего не разрешало."""
+        self.cfg["max_upload"] = 2
+        up = self.eng.up
+        items = [("/a/f%d.txt" % i, "/x/f%d" % i, None, False) for i in range(5)]
+        up.gate_upload(items, "full", True)
+        self.assertEqual(up.blocked_upload, 5)
+        self.assertEqual(len(up.blocked_sets["full"]), 5)
+        up.gate_upload(items[:1], "full", False)           # точечный проход нашёл один файл
+        self.assertEqual(len(up.blocked_sets["full"]), 5)  # список на месте
+        self.assertEqual(up.blocked_upload, 5)
+        up.pending_paths |= {x[0] for x in items}
+        up.confirm_upload()
+        self.assertEqual(self.eng.db.upq_count(), 5)
+
     def test_approved_files_are_stored_and_not_asked_again(self):
         self.cfg["max_upload"] = 2
         for i in range(4):

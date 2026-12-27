@@ -140,7 +140,7 @@ class Uploader:
         """В базе есть разрешённые к выгрузке файлы, которые ещё не ушли."""
         return self.eng.db.upq_count() > 0
 
-    def gate_upload(self, items, kind):
+    def gate_upload(self, items, kind, full=True):
         """Делит файлы к выгрузке на разрешённые человеком (лежат в базе) и новые. Если новых больше max_upload,
         выгружаем только разрешённые, а новых показываем на плашке. Возвращает список к выгрузке."""
         limit = int(self.eng.cfg["max_upload"])
@@ -149,11 +149,19 @@ class Uploader:
         if approved:
             log.info("выгрузка (%s): к выгрузке %d, разрешено в базе %d, из них среди найденных %d, новых %d",
                      kind, len(items), len(approved), len(items) - len(fresh), len(fresh))
+        # Точечный проход (одна-две папки) видит лишь часть файлов: плашку он может только пополнить, но не стереть список,
+        # собранный полным проходом, иначе «Выгрузить» разрешало бы пустой список, а плашка (её счётчик сбрасывает только полный проход) возвращалась
+        whole = full or kind == "new"
         if len(fresh) <= limit:
-            self.blocked_sets[kind] = set()
+            if whole:
+                self.blocked_sets[kind] = set()
             return items
-        self.blocked_upload = len(fresh)
-        self.blocked_sets[kind] = {x[0] for x in fresh}
+        if whole:
+            self.blocked_upload = len(fresh)
+            self.blocked_sets[kind] = {x[0] for x in fresh}
+        else:
+            self.blocked_sets[kind] |= {x[0] for x in fresh}
+            self.blocked_upload = max(self.blocked_upload, sum(len(v) for v in self.blocked_sets.values()))
         log.error("к выгрузке %d новых файлов, это больше max_upload=%d; подтверди в веб-интерфейсе", len(fresh), limit)
         return [x for x in items if x[0] in approved]
 
@@ -282,7 +290,7 @@ class Uploader:
         # --- защита от массовой выгрузки ---
         if full:
             self.blocked_upload = 0
-        todo_up = self.gate_upload(new + mod, "full")
+        todo_up = self.gate_upload(new + mod, "full", full)
         # --- удаления с выдержкой ---
         now = time.time()
         grace = cfg["upload_grace_minutes"] * 60
