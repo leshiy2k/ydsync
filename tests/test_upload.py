@@ -1616,6 +1616,32 @@ class TestRecheckAfterWalk(Up):
         self.assertEqual(self.eng.db.meta_get("recheck", ""), "")
 
 
+class TestUploadOrder(Up):
+    def test_small_files_go_first(self):
+        """Выгрузка идёт от мелких файлов к крупным: огромные файлы не занимают всех воркеров, пока мелкие ждут."""
+        eng = self.eng
+        eng.cfg["upload_workers"] = 1
+        self.write("/zo/big.bin", b"x" * 5000)
+        self.write("/zo/mid.bin", b"x" * 500)
+        self.write("/zo/small.bin", b"x" * 5)
+        order = []
+        real = eng.up.upload_one
+
+        def spy(p, lp, *a, **k):
+            order.append(p)
+            return real(p, lp, *a, **k)
+        eng.up.upload_one = spy
+        try:
+            self.eng.db.meta_set("last_full", 0)
+            eng.up.unindexed_last = 0.0
+            eng.interrupt.clear()
+            eng.cycle(full=False)
+        finally:
+            eng.up.upload_one = real
+        zo = [p for p in order if p.startswith("/zo/")]
+        self.assertEqual(zo, ["/zo/small.bin", "/zo/mid.bin", "/zo/big.bin"])
+
+
 class TestArchiveAlert(Up):
     def test_alert_when_many_archived_and_ack(self):
         for i in range(6):

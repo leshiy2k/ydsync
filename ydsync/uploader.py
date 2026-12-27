@@ -695,6 +695,14 @@ class Uploader:
                     jobs.append((cp, c, False, False))
                     continue
                 jobs.append((p, lp, True, False))
+        # Мелкие файлы вперёд: иначе пара огромных файлов на медленном канале занимает всех воркеров на много часов,
+        # а тысячи мелких стоят в очереди
+        def _size(j):
+            try:
+                return os.path.getsize(j[1])
+            except OSError:
+                return 0
+        jobs.sort(key=_size)
         eng.phase = "выгрузка"
         autosel = set()
         workers = max(1, int(eng.cfg["upload_workers"]))
