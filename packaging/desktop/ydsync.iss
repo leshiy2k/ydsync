@@ -13,6 +13,15 @@ AppName=ydsync
 AppVersion={#AppVersion}
 AppPublisher=leshiy2k
 AppPublisherURL=https://github.com/leshiy2k/ydsync
+; Метаданные файла установщика (SignPath проверяет название продукта и версию)
+VersionInfoProductName=ydsync
+VersionInfoVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoCompany=leshiy2k
+VersionInfoDescription=ydsync setup
+VersionInfoCopyright=Copyright (c) 2026 leshiy2k, MIT License
 DefaultDirName={autopf}\ydsync
 DefaultGroupName=ydsync
 PrivilegesRequired=lowest

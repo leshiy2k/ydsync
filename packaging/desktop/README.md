@@ -16,10 +16,13 @@
 и подписывает файлы, собранные в Actions из публичного репозитория. Лицензия проекта (MIT) подходит. Порядок:
 
 1. Заявка на https://signpath.org/ (Apply): репозиторий `leshiy2k/ydsync`, ссылка на `CODE_SIGNING_POLICY.md`. Нужны включённая двухфакторная защита на GitHub и в SignPath и, как правило, хотя бы один опубликованный выпуск. Рассмотрение занимает от нескольких дней до недель.
-2. После одобрения в SignPath: проект со слагом `ydsync`, политика подписи `release-signing`, конфигурация артефакта (zip с установщиком):
-   `<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1"><zip-file><pe-file path="*-setup.exe"><authenticode-sign/></pe-file></zip-file></artifact-configuration>`,
-   доверенная система сборки GitHub (подключение репозитория).
-3. В репозитории: секрет `SIGNPATH_API_TOKEN` и переменная (Variables) `SIGNPATH_ORGANIZATION_ID`. Дальше workflow подписывает установщик сам.
+2. После одобрения в SignPath: проект со слагом `ydsync`, политика подписи `release-signing` (ручное утверждение), доверенная система сборки GitHub.com (и приложение SignPath на GitHub), две конфигурации артефакта:
+   - `programs` (три программы, подписываются до сборки установщика):
+     `<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1"><parameters><parameter name="version" required="true"/></parameters><zip-file><pe-file-set product-name="ydsync" product-version="${version}"><include path="ydsync.exe"/><include path="ydsync-daemon.exe"/><include path="ydsync-tray.exe"/><for-each><authenticode-sign/></for-each></pe-file-set></zip-file></artifact-configuration>`
+   - `installer` (установщик):
+     `<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1"><parameters><parameter name="version" required="true"/></parameters><zip-file><pe-file path="*-setup.exe" product-name="ydsync" product-version="${version}"><authenticode-sign/></pe-file></zip-file></artifact-configuration>`
+   Название продукта и версию программам задаёт `make-version.py`, установщику — строки `VersionInfo*` в `ydsync.iss`.
+3. В репозитории: секрет `SIGNPATH_API_TOKEN` и переменная (Variables) `SIGNPATH_ORGANIZATION_ID`. Дальше workflow на метке `v*` отправляет два запроса на подпись (программы, затем установщик); каждый нужно утвердить в SignPath, сборка ждёт каждое утверждение до 30 минут.
 
 Подпись нового издателя не снимает предупреждение SmartScreen сразу: доверие копится по числу скачиваний, но видно издателя и убран «неизвестный издатель».
 

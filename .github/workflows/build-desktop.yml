@@ -9,16 +9,20 @@ on:
 
 permissions:
   contents: write
+  actions: read   # SignPath скачивает артефакт запуска через GITHUB_TOKEN (release.yml должен давать то же)
 
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120   # с подписью SignPath сборка ждёт двух ручных утверждений
     env:
       YDSYNC_CLIENT_SECRET: ${{ secrets.YDSYNC_CLIENT_SECRET }}
       WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX_BASE64 }}
       WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      # Подпись SignPath только для меток выпуска v*: ручные запуски остаются без подписи
+      SIGNPATH_ON: ${{ secrets.SIGNPATH_API_TOKEN != '' && startsWith(github.ref, 'refs/tags/v') }}
+      YDSYNC_WIN_VERSION_DIR: build-desktop/version
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +38,7 @@ jobs:
         run: |
           python -m pip install pyinstaller "PyQt5==5.15.11" watchdog certifi
           python packaging/desktop/qt_conf.py
+          python packaging/desktop/make-version.py $env:VER build-desktop/version
           python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
           dist-desktop\ydsync\ydsync.exe --version
       - name: Подпись программ
@@ -45,6 +50,35 @@ jobs:
           Get-ChildItem dist-desktop\ydsync -Filter *.exe | ForEach-Object {
             & $st sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
           }
+      - name: Программы без подписи (вход для SignPath)
+        id: unsigned_programs
+        if: env.SIGNPATH_ON == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ydsync-windows-programs-unsigned
+          path: |
+            dist-desktop/ydsync/ydsync.exe
+            dist-desktop/ydsync/ydsync-daemon.exe
+            dist-desktop/ydsync/ydsync-tray.exe
+      - name: Подпись программ SignPath
+        if: env.SIGNPATH_ON == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ydsync
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.unsigned_programs.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800   # ждём ручного утверждения до 30 минут
+          output-artifact-directory: signed-programs
+          parameters: |
+            version: "${{ env.VER }}"
+      - name: Подписанные программы на место неподписанных
+        if: env.SIGNPATH_ON == 'true'
+        shell: bash
+        run: cp -f signed-programs/*.exe dist-desktop/ydsync/
       - name: Установщик
         run: |
           choco install innosetup -y --no-progress
@@ -58,23 +92,28 @@ jobs:
           & $st sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem dist-desktop\*-setup.exe).FullName
       - name: Установщик без подписи (вход для SignPath)
         id: unsigned
+        if: env.SIGNPATH_ON == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ydsync-windows-unsigned
           path: dist-desktop/*-setup.exe
-      - name: Подпись SignPath Foundation (бесплатно для открытых проектов)
-        if: env.SIGNPATH_API_TOKEN != ''
-        uses: signpath/github-action-submit-signing-request@v1
+      - name: Подпись установщика SignPath Foundation (бесплатно для открытых проектов)
+        if: env.SIGNPATH_ON == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ydsync
           signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
           output-artifact-directory: signed
+          parameters: |
+            version: "${{ env.VER }}"
       - name: Подписанный установщик на место неподписанного
-        if: env.SIGNPATH_API_TOKEN != ''
+        if: env.SIGNPATH_ON == 'true'
         shell: bash
         run: cp -f signed/*-setup.exe dist-desktop/
       - uses: actions/upload-artifact@v4

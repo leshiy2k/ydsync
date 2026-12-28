@@ -2,6 +2,13 @@
 
 Новое сверху. Версии до 0.7.0 не описаны. Клиент для Windows и macOS: поддержка началась в 0.27.0, установщики с 0.27.5.
 
+## 0.46.5
+- Подготовка к бесплатной подписи SignPath Foundation (сборка Windows; включится после одобрения заявки и появления секрета `SIGNPATH_API_TOKEN`):
+  - подписываются и программы `ydsync.exe`, `ydsync-daemon.exe`, `ydsync-tray.exe` (до сборки установщика), и сам установщик; два запроса на подпись, каждый утверждается вручную;
+  - подпись только для меток `v*`, action `signpath/github-action-submit-signing-request@v3`, разрешение `actions: read` (и в `release.yml`), время задания Windows до 120 минут;
+  - у .exe появились сведения о версии (название продукта ydsync, версия, `packaging/desktop/make-version.py`), у установщика строки `VersionInfo*`.
+- `CODE_SIGNING_POLICY.md`: точная политика приватности (проверка обновлений на GitHub, отключается в настройках), роли, английский текст. README: удаление на Windows и строка о подписи SignPath.
+
 ## 0.46.4
 - Из облака не скачиваются и `.DS_Store`, `Thumbs.db`, `desktop.ini` (при выгрузке они пропускались и раньше).
 - mypy: для `selection.py` включён строгий режим (`disallow_untyped_defs`).

@@ -26,8 +26,16 @@ def A(script):
 a_cli, a_dm, a_tr = A("entry_cli.py"), A("entry_daemon.py"), A("entry_tray.py")
 MERGE((a_cli, "ydsync", "ydsync"), (a_dm, "ydsync-daemon", "ydsync-daemon"), (a_tr, "ydsync-tray", "ydsync-tray"))
 
+# Файлы версии Windows (packaging/desktop/make-version.py): путь к каталогу в YDSYNC_WIN_VERSION_DIR.
+vdir = os.environ.get("YDSYNC_WIN_VERSION_DIR", "")
+
+def ver_file(name):
+    pth = os.path.join(vdir, name + ".txt") if vdir else ""
+    return pth if win and pth and os.path.exists(pth) else None
+
 def exe(a, name, console):
     return EXE(PYZ(a.pure), a.scripts, [], exclude_binaries=True, name=name, console=console, upx=False,
+               version=ver_file(name),
                icon=(os.path.join(root, "packaging", "desktop", "ydsync.ico") if win and os.path.exists(os.path.join(root, "packaging", "desktop", "ydsync.ico")) else None))
 
 e_cli, e_dm, e_tr = exe(a_cli, "ydsync", True), exe(a_dm, "ydsync-daemon", False), exe(a_tr, "ydsync-tray", False)
