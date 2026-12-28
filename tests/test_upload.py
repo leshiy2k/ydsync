@@ -2690,11 +2690,15 @@ class TestFilepart(Up):
     def test_foreign_service_files_are_not_downloaded(self):
         self.fake.put("/a/.dropbox.attr", b"x")
         self.fake.put("/a/.localized", b"")
+        self.fake.put("/a/Thumbs.db", b"t")
+        self.fake.put("/a/.DS_Store", b"d")
         self.fake.put("/a/ok2.txt", b"ok")
         self.cycle()
         self.assertTrue(os.path.exists(self.lp("/a/ok2.txt")))
         self.assertFalse(os.path.exists(self.lp("/a/.dropbox.attr")))
         self.assertFalse(os.path.exists(self.lp("/a/.localized")))
+        self.assertFalse(os.path.exists(self.lp("/a/Thumbs.db")))
+        self.assertFalse(os.path.exists(self.lp("/a/.DS_Store")))
 
 
 class TestProbeFiles(Up):

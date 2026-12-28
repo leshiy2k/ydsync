@@ -27,7 +27,7 @@ class Selection:
         self._sig: Optional[str] = None
         self.reload()
 
-    def _read_lines(self):
+    def _read_lines(self) -> list:
         try:
             with open(self.path, encoding="utf-8") as f:
                 return f.read().splitlines()
@@ -45,7 +45,7 @@ class Selection:
         self._index()
         self._sig = self.signature()
 
-    def _index(self):
+    def _index(self) -> None:
         """Правила в словарь: поиск самого длинного совпадения идёт по предкам пути (O(глубина), а не O(правил))."""
         m: dict = {}
         anc: set = set()
@@ -60,7 +60,7 @@ class Selection:
                     anc.add(d)
         self._map, self._anc, self._exact = m, anc, exact
 
-    def _best(self, p: str):
+    def _best(self, p: str) -> Optional[str]:
         """(правило, включено) для самого длинного совпадающего правила или None."""
         m = self._map
         d = p
@@ -142,7 +142,7 @@ class Selection:
     def has_include_below(self, p: str) -> bool:
         return p in self._anc
 
-    def _write(self, lines: list):
+    def _write(self, lines: list) -> None:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + ("\n" if lines else ""))
@@ -176,6 +176,6 @@ class Selection:
         return len(lines) - len(keep)
 
     @staticmethod
-    def _line_is(line: str, path: str):
+    def _line_is(line: str, path: str) -> bool:
         s = line.strip()
         return bool(s) and s[0] in "+-" and norm(s[1:]) == path
