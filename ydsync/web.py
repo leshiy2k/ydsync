@@ -105,6 +105,7 @@ class App:
         self.lock = threading.Lock()
         self.cache = {}
         self._dcache = {}
+        self._dbusy = set()            # папки, у которых счётчики сейчас считает один из запросов
         self._wcache, self._wbusy = {}, set()
         self.ring = LogRing()
         logging.getLogger("ydsync").addHandler(self.ring)
@@ -388,14 +389,26 @@ class App:
         c = self._dcache.get(key)
         if c and now < c[0]:
             return c[1]
+        if p in self._dbusy:
+            # эту папку уже считает другой запрос: не запускать ту же тяжёлую выборку ещё раз (интерфейс опрашивает часто,
+            # на большом дереве расчёт идёт минутами и потоки копились бы без конца); отдаём прошлое значение
+            return c[1] if c else {}
+        self._dbusy.add(p)
+        try:
+            return self._dir_stats_calc(p, selected, partial, pinned, scanned, key)
+        finally:
+            self._dbusy.discard(p)
+
+    def _dir_stats_calc(self, p, selected, partial, pinned, scanned, key):
+        eng, sel = self.eng, self.sel
         t0 = time.monotonic()
         e = {}
         if selected or partial or pinned:
             lo, hi = sub_range(p)
             un = 0 if (scanned or not eng.wanted(p)) else 1
-            for r in self.db.q("SELECT n.path FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
-                               "WHERE n.type='dir' AND n.path>=? AND n.path<? AND COALESCE(d.scanned,0)=0",
-                               (lo, hi)):
+            for r in self.db.qr("SELECT n.path FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
+                                "WHERE n.type='dir' AND n.path>=? AND n.path<? AND COALESCE(d.scanned,0)=0",
+                                (lo, hi), fresh=False):
                 if eng.wanted(r["path"]):
                     un += 1
             e["unscanned"] = un
@@ -404,9 +417,9 @@ class App:
             e["files"], e["bytes"] = self.db.subtree_stats(p)
             e["local_files"], e["local_bytes"] = self.db.local_stats(p)
             lo, hi = sub_range(p)                    # есть ли внутри непрочитанные папки: тогда размер неполный (≥)
-            e["incomplete"] = bool(self.db.q("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
-                                             "WHERE n.type='dir' AND n.path>=? AND n.path<? AND COALESCE(d.scanned,0)=0 LIMIT 1",
-                                             (lo, hi)))
+            e["incomplete"] = bool(self.db.qr("SELECT 1 FROM nodes n LEFT JOIN dirs d ON d.path=n.path "
+                                              "WHERE n.type='dir' AND n.path>=? AND n.path<? AND COALESCE(d.scanned,0)=0 LIMIT 1",
+                                              (lo, hi), fresh=False))
         if partial:
             # папка выбрана частично: нужные файлы считаем отдельно (остальные скачивать не нужно);
             # на огромных поддеревьях это минуты, поэтому считаем в фоне и отдаём последнее известное значение
@@ -418,7 +431,7 @@ class App:
                 if scanned and self.cfg.get("selection_compact") and wv[0] and wv[0] == e.get("files"):
                     e["all_wanted"] = True
         dt = time.monotonic() - t0
-        ttl = min(30.0, dt * 10) if dt > 0.05 else 0.0
+        ttl = min(600.0, dt * 10) if dt > 0.05 else 0.0
         if partial and "wanted_files" not in e:
             ttl = 0.0                   # значение ещё считается в фоне: не запоминаем строку без него
         if ttl:

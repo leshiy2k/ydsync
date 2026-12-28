@@ -1155,10 +1155,11 @@ def main():
     client = Client(load_conf())
     tlog("запуск %s, Qt %s, трей доступен: %s" % (" ".join(sys.argv[1:]) or "(без параметров)", QtCore.QT_VERSION_STR,
                                                    QtWidgets.QSystemTrayIcon.isSystemTrayAvailable()))
-    lock = QtCore.QLockFile(os.path.join(tempfile.gettempdir(), "ydsync-tray-%s.lock" % getpass.getuser()))
+    lock_path = os.path.join(tempfile.gettempdir(), "ydsync-tray-%s.lock" % getpass.getuser())
+    lock = QtCore.QLockFile(lock_path)
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):                         # трей уже запущен: только открыть окно, если просили
-        tlog("трей уже запущен (замок %s), второй экземпляр завершается" % lock.fileName())
+        tlog("трей уже запущен (замок %s), второй экземпляр завершается" % lock_path)
         if "--minimized" not in sys.argv and "--status" not in sys.argv:
             open_app_window(client.conf["url"])
         return 0

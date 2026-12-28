@@ -548,6 +548,29 @@ class TestIndexAllStop(TestWeb):
         self.assertEqual(self.eng.index_state, "done")
 
 
+class TestDirStatsNoLock(TestWeb):
+    def test_tree_stats_do_not_take_db_lock(self):
+        """Счётчики папок в дереве не берут общий замок базы: тяжёлый расчёт не должен класть весь интерфейс."""
+        self.post("/api/select", {"path": "/a", "selected": True})
+        self.eng.cycle(full=True)
+        import threading
+        res = {}
+
+        def call():
+            res["t"] = self.app._dir_stats("/", True, True, False, True)
+        with self.db.lock:                      # общий замок занят (как при долгом расчёте)
+            th = threading.Thread(target=call)
+            th.start()
+            th.join(10)
+            self.assertFalse(th.is_alive(), "расчёт счётчиков папки ждёт общий замок базы")
+        self.assertIn("unscanned", res["t"])
+
+    def test_same_dir_is_not_calculated_twice_at_once(self):
+        self.app._dbusy.add("/a")                # эту папку уже считает другой запрос
+        self.assertEqual(self.app._dir_stats("/a", True, False, False, True), {})
+        self.app._dbusy.discard("/a")
+
+
 class TestWebHistorySearchTrash(TestWeb):
     def test_history_search_index_trash(self):
         self.post("/api/select", {"path": "/a", "selected": True})
