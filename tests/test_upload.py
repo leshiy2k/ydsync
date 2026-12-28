@@ -2927,6 +2927,13 @@ class TestDeleteSelectedAndDirs(Up):
         self.assertIn("/a/sub", self.trashed())                           # и сама папка
         self.assertNotIn("/a", self.trashed())
 
+    def test_empty_cloud_folders_kept_when_switched_off(self):
+        self.cfg["max_upload_delete"] = 100
+        self.cfg["upload_drop_empty_dirs"] = False
+        shutil.rmtree(self.lp("/a/sub"))
+        self.cycle()
+        self.assertEqual(sorted(self.trashed()), ["/a/sub/f1.txt", "/a/sub/f2.txt", "/a/sub/f3.txt"])      # файлы ушли, папка осталась
+
     def test_folder_with_other_file_in_cloud_is_kept(self):
         self.cfg["max_upload_delete"] = 100
         self.fake.put("/a/sub/other.txt", b"o")                           # в облаке есть ещё файл, на устройстве его нет и не было
