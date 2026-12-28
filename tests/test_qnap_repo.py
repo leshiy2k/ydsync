@@ -46,3 +46,13 @@ class TestQnapRepo(unittest.TestCase):
     def test_no_packages_is_an_error(self):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as site:
             self.assertEqual(mr.main(["x", src, site, "https://h"]), 1)
+
+
+class TestInitScript(unittest.TestCase):
+    def test_no_tools_missing_on_qts(self):
+        """В busybox у QTS нет nohup (из-за него демон не запускался): скрипт его не использует."""
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s = open(os.path.join(here, "packaging", "qnap", "ydsync.sh"), encoding="utf-8").read()
+        code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("nohup", code)
