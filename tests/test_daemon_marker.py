@@ -28,6 +28,26 @@ class TestDaemonMarker(unittest.TestCase):
             self.assertNotIn("без чистой остановки", "\n".join(cm.output))
 
 
+class TestRestartMarker(unittest.TestCase):
+    def test_restart_from_web_removes_marker(self):
+        """Перезапуск из веб-интерфейса выходит через os._exit (atexit не вызывается): метка снимается заранее,
+        и следующий запуск не пишет «завершился без чистой остановки»."""
+        from ydsync import autostart
+        old = list(autostart.PRE_EXIT)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                mk = os.path.join(d, "daemon.run")
+                with self.assertLogs("ydsync", level="INFO") as cm:
+                    cli._daemon_marker({"state_dir": d})
+                    self.assertTrue(os.path.exists(mk))
+                    for fn in autostart.PRE_EXIT:
+                        fn()
+                self.assertFalse(os.path.exists(mk))
+                self.assertIn("перезапуск по просьбе веб-интерфейса", "\n".join(cm.output))
+        finally:
+            autostart.PRE_EXIT[:] = old
+
+
 class TestGracefulTerm(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "SIGTERM-обработчик только для POSIX")
     def test_sigterm_handler_exits_cleanly(self):

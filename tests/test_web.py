@@ -1439,3 +1439,16 @@ class TestUpDeleteAct(TestWeb):
         self.assertEqual(sorted(up.held), ["/a/y.txt"])
         with self.assertRaises(urllib.error.HTTPError):
             self.post("/api/up_delete_act", {"paths": ["/a/y.txt"], "action": "bogus"})
+
+
+class TestListKeyboard(unittest.TestCase):
+    def test_all_checkbox_dialogs_have_keyboard_navigation(self):
+        """В окнах со списками флажков (ждут выгрузки, не выгружаются, ждут решения об удалении) можно ходить стрелками и ставить флажок пробелом."""
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s = open(os.path.join(here, "ydsync", "webui.html"), encoding="utf-8").read()
+        self.assertIn("function kbList(", s)
+        for fn in ("showNoUp", "showBlockedDelete", "showUpDelete", "showPendingUp"):
+            i = s.index("async function %s(" % fn)
+            j = s.index("document.body.append(box);", i)
+            self.assertIn("kbList(box, body);", s[j:j + 80], fn)

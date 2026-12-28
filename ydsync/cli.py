@@ -75,6 +75,15 @@ def _daemon_marker(cfg):
         except OSError:
             pass
     atexit.register(_bye)
+
+    def _restart_bye():              # перезапуск из веб-интерфейса выходит через os._exit, atexit при этом не вызывается
+        log.info("перезапуск по просьбе веб-интерфейса (PID %d)", os.getpid())
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    from . import autostart
+    autostart.PRE_EXIT[:] = [_restart_bye]
     if os.name != "nt":
         _graceful_term(log)
 

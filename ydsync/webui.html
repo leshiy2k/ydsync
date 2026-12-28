@@ -107,6 +107,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .xhead div:hover{color:var(--fg)}.xhead .r,.xr .r{text-align:right}
 .xlist .xc{outline:1px dotted var(--mut);outline-offset:-1px}
 .treepane.kact,.xlist.kact{box-shadow:0 0 0 2px rgba(43,108,255,.35)}
+.kcur{outline:2px solid rgba(43,108,255,.8);outline-offset:-2px;background:rgba(43,108,255,.12);border-radius:4px}
 .xlist{background:var(--card);border:1px solid var(--line);min-height:120px;outline:0}
 .xlist.scroll{min-height:0}
 .xr{padding:0;cursor:default;user-select:none;border-bottom:1px solid transparent}
@@ -561,6 +562,63 @@ function tip(e) {
   if (e.type === "dir" && e.scanned) return e.files + " файлов, " + fmt(e.bytes) + (e.selected || e.pinned || e.partial ? " · скачано " + e.local_files + " (" + fmt(e.local_bytes) + ")" : "");
   return stIcon(e)[1] + (e.pinned ? " · закреплено 📌" : "");
 }
+// Клавиатура в окнах со списками флажков (ждут выгрузки, не выгружаются, ждут решения об удалении):
+// ↑/↓ — по строкам (развёрнутые папки и их файлы), PgUp/PgDn — на страницу, Home/End — в начало и в конец,
+// пробел — поставить или снять флажок (у папки: у всех её файлов), →/← — развернуть и свернуть папку,
+// Shift+↑/↓ — отмечать подряд, Esc — закрыть окно.
+function kbList(box, body) {
+  let cur = null;
+  const rows = () => [...body.querySelectorAll(":scope > div, :scope > label, :scope > div > label")]
+    .filter(r => r.firstElementChild && r.firstElementChild.matches("input[type=checkbox]") && r.offsetParent !== null);
+  const setCur = r => {
+    if (cur) cur.classList.remove("kcur");
+    cur = r;
+    if (!r) return;
+    r.classList.add("kcur");
+    r.scrollIntoView({block: "nearest"});
+  };
+  const flip = (r, v) => {
+    const c = r.firstElementChild;
+    if (v === undefined) v = !c.checked;
+    if (c.checked !== v) { c.checked = v; c.dispatchEvent(new Event("change")); }
+  };
+  const hint = h("div", {class: "meta", style: "padding:4px 12px;border-bottom:1px solid var(--line)",
+    text: "Клавиши: ↑↓ — по списку, пробел — отметить, Shift+↑↓ — отметить подряд, →← — развернуть и свернуть папку, PgUp/PgDn, Home/End, Esc — закрыть."});
+  body.parentNode.insertBefore(hint, body);
+  body.addEventListener("click", ev => { const r = rows().find(x => x.contains(ev.target)); if (r) setCur(r); });
+  const onKey = ev => {
+    if (!document.body.contains(box)) { window.removeEventListener("keydown", onKey, true); return; }
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const t = ev.target;
+    if (t && (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && t.type !== "checkbox"))) return;
+    const k = ev.key;
+    if (k === "Escape") { ev.preventDefault(); ev.stopPropagation(); box.remove(); return; }
+    if (k === " ") {
+      if (t && (t.tagName === "BUTTON" || (t.tagName === "INPUT" && !body.contains(t)))) return;     // пробел на кнопке и флажке в шапке — как обычно
+      ev.preventDefault(); ev.stopPropagation();
+      const r = cur && cur.offsetParent !== null ? cur : rows()[0];
+      if (r) { setCur(r); flip(r); }
+      return;
+    }
+    const move = {ArrowDown: 1, ArrowUp: -1, PageDown: 12, PageUp: -12}[k];
+    if (move !== undefined || k === "Home" || k === "End") {
+      ev.preventDefault(); ev.stopPropagation();
+      const rs = rows(); if (!rs.length) return;
+      let i = cur ? rs.indexOf(cur) : -1;
+      const from = i;
+      i = k === "Home" ? 0 : k === "End" ? rs.length - 1 : i < 0 ? (move > 0 ? 0 : rs.length - 1) : Math.max(0, Math.min(rs.length - 1, i + move));
+      if (ev.shiftKey) for (let j = Math.min(Math.max(from, 0), i); j <= Math.max(Math.max(from, 0), i); j++) flip(rs[j], true);
+      setCur(rs[i]);
+      return;
+    }
+    if ((k === "ArrowRight" || k === "ArrowLeft" || k === "Enter") && cur && cur.tagName === "DIV") {
+      const sub = cur.nextElementSibling, open = sub && sub.style.display !== "none";
+      if (k === "Enter" || (k === "ArrowRight") !== open) { ev.preventDefault(); ev.stopPropagation(); cur.lastChild.click(); }
+      else if (k === "ArrowRight" && open) { ev.preventDefault(); ev.stopPropagation(); const rs = rows(), i = rs.indexOf(cur); if (rs[i + 1]) setCur(rs[i + 1]); }
+    }
+  };
+  window.addEventListener("keydown", onKey, true);
+}
 async function showNoUp() {
   let j;
   try { j = await api("/api/noup"); } catch (e) { alert("Не удалось получить список: " + e.message); return; }
@@ -594,6 +652,7 @@ async function showNoUp() {
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
+  kbList(box, body);
   upd();
 }
 $("noupink").addEventListener("click", showNoUp);
@@ -707,6 +766,7 @@ async function showBlockedDelete(kind) {
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
+  kbList(box, body);
   upd();
 }
 async function showUpDelete() {
@@ -757,6 +817,7 @@ async function showUpDelete() {
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
+  kbList(box, body);
   upd();
 }
 async function showNameCollisions() {
@@ -852,6 +913,7 @@ async function showPendingUp() {
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);
+  kbList(box, body);
   upd();
 }
 const selEntries = () => items.filter(e => sel.has(e.path));

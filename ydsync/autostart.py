@@ -257,6 +257,9 @@ def wait_old_daemon(timeout=60):
         time.sleep(0.3)
 
 
+PRE_EXIT: list = []         # что выполнить перед выходом по просьбе перезапуска (os._exit обходит atexit): снять метку запуска и т.п.
+
+
 def restart_self(code=3):
     """Перезапуск демона из него самого (веб-интерфейс). Под systemd, launchd, Docker и службой WinSW достаточно выйти:
     их перезапускают. Задание Планировщика Windows демон не перезапускает, поэтому запускаем новый процесс заранее:
@@ -272,6 +275,11 @@ def restart_self(code=3):
             except OSError:
                 subprocess.Popen(daemon_command(), creationflags=flags, **kw)
         except OSError:
+            pass
+    for fn in PRE_EXIT:
+        try:
+            fn()
+        except Exception:
             pass
     os._exit(code)
 
