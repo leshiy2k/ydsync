@@ -3,7 +3,8 @@
 import os
 import sys
 
-root = os.path.abspath(os.getcwd())
+spec_dir = os.path.abspath(os.path.dirname(__file__)) if "__file__" in globals() else os.path.abspath(os.getcwd())
+root = os.path.abspath(os.path.join(spec_dir, "..", ".."))
 data = [(os.path.join(root, "ydsync", "webui.html"), "ydsync")]
 for extra in ("ydsync.svg",):
     pth = os.path.join(root, "packaging", extra)
@@ -28,9 +29,11 @@ MERGE((a_cli, "ydsync", "ydsync"), (a_dm, "ydsync-daemon", "ydsync-daemon"), (a_
 
 # Файлы версии Windows (packaging/desktop/make-version.py): путь к каталогу в YDSYNC_WIN_VERSION_DIR.
 vdir = os.environ.get("YDSYNC_WIN_VERSION_DIR", "")
+if vdir:
+    vdir = os.path.abspath(vdir if os.path.isabs(vdir) else os.path.join(root, vdir))
 
 def ver_file(name):
-    pth = os.path.abspath(os.path.join(vdir, name + ".txt")) if vdir else ""     # PyInstaller считает относительные пути от папки spec, не от текущей
+    pth = os.path.join(vdir, name + ".txt") if vdir else ""
     return pth if win and pth and os.path.exists(pth) else None
 
 def exe(a, name, console):

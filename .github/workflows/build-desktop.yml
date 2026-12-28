@@ -22,7 +22,7 @@ jobs:
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       # Подпись SignPath только для меток выпуска v*: ручные запуски остаются без подписи
       SIGNPATH_ON: ${{ secrets.SIGNPATH_API_TOKEN != '' && startsWith(github.ref, 'refs/tags/v') }}
-      YDSYNC_WIN_VERSION_DIR: build-desktop/version
+      YDSYNC_WIN_VERSION_DIR: ${{ github.workspace }}/build-desktop/version
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
         run: |
           python -m pip install pyinstaller "PyQt5==5.15.11" watchdog certifi
           python packaging/desktop/qt_conf.py
-          python packaging/desktop/make-version.py $env:VER build-desktop/version
+          python packaging/desktop/make-version.py $env:VER $env:YDSYNC_WIN_VERSION_DIR
           python -m PyInstaller --noconfirm --distpath dist-desktop --workpath build-desktop packaging/desktop/ydsync.spec
           dist-desktop\ydsync\ydsync.exe --version
       - name: Подпись программ
