@@ -1,0 +1,6 @@
+# Хуки установки QPKG (QDK). Данные приложения лежат вне папки пакета (<том>/ydsync) и при обновлении и удалении не трогаются.
+pkg_post_install() {
+    $CMD_CHMOD 755 "$SYS_QPKG_DIR/bin/ydsync-run" "$SYS_QPKG_DIR/ydsync.sh" 2>/dev/null
+    $CMD_CHMOD 755 "$SYS_QPKG_DIR/python/bin/"* 2>/dev/null
+    return 0
+}

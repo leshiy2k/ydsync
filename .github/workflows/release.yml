@@ -54,6 +54,30 @@ jobs:
           sed -i "s#ghcr.io/OWNER/ydsync#ghcr.io/${OWNER}/ydsync#" site/index.html
           touch site/.nojekyll
 
+      # Пакеты QNAP и репозиторий для App Center. Необязательно: если не вышло, релиз и остальные репозитории выходят без них.
+      - name: Пакеты QNAP и repo.xml
+        id: qnap
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq imagemagick librsvg2-bin
+          wget -q https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_amd64.deb
+          sudo apt-get install -y -qq ./qdk_2.5.4_amd64.deb
+          OWNER=${GITHUB_REPOSITORY_OWNER,,}; REPO=${GITHUB_REPOSITORY#*/}
+          BASE="https://${OWNER}.github.io/${REPO}"
+          bash packaging/qnap/build-qnap.sh dist-qnap
+          python3 packaging/qnap/make_repo.py dist-qnap site "$BASE"
+          cat >> site/index.html <<EOQ
+          <h2>QNAP (QTS)</h2>
+          <p>App Center &rarr; Настройки &rarr; Репозиторий приложений &rarr; добавить <code>$BASE/qnap/repo.xml</code>.
+          Пакеты для x86_64 и arm64; Python внутри. Если приложение не ставится как неподписанное, разреши это в настройках App Center.</p>
+          EOQ
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.qnap.outcome == 'success' }}
+        with:
+          name: ydsync-qnap
+          path: dist-qnap/*.qpkg
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
@@ -92,6 +116,34 @@ jobs:
           path: |
             dist/*.rpm
             dist/*.deb
+
+  # Проверка пакета QNAP на обеих архитектурах: распаковываем .qpkg и запускаем внутренний Python.
+  qnap-smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: x86_64, deb: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm_64, deb: arm64}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ydsync-qnap
+          path: qpkg
+      - name: Распаковка и запуск
+        run: |
+          sudo apt-get update -qq
+          wget -q https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_${{ matrix.deb }}.deb
+          sudo apt-get install -y -qq ./qdk_2.5.4_${{ matrix.deb }}.deb
+          F=$(ls qpkg/ydsync_*_${{ matrix.arch }}.qpkg)
+          qbuild --extract "$F" x
+          mkdir app && tar -xzf x/data.tar.gz -C app
+          uname -m
+          app/python/bin/python3 -c "import sqlite3, ssl, http.server; print('sqlite', sqlite3.sqlite_version, ssl.OPENSSL_VERSION)"
+          YDSYNC_DATA=$PWD/data app/bin/ydsync-run --version
 
   # Установщики Windows и macOS собирает отдельный файл; релиз появляется только когда готово всё
   desktop:
@@ -138,6 +190,11 @@ jobs:
         continue-on-error: true            # пакеты для NAS необязательны
         with:
           name: ydsync-nas
+          path: release-files
+      - uses: actions/download-artifact@v4
+        continue-on-error: true            # пакеты QNAP необязательны
+        with:
+          name: ydsync-qnap
           path: release-files
       - name: Файлы релиза
         run: ls -l release-files
