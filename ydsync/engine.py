@@ -7,7 +7,7 @@ import threading
 import time
 
 from . import names as _names
-from .enghelp import GIB, REMOTE_TEMP, DiskFull, fs_name, log, md5_file, parse_ts  # noqa: F401 (реэкспорт)
+from .enghelp import FOREIGN_SERVICE, GIB, REMOTE_TEMP, DiskFull, fs_name, log, md5_file, parse_ts  # noqa: F401 (реэкспорт)
 from .engine_rules import RulesMixin
 from .engine_prio import PriorityMixin
 from .engine_places import PlacesMixin
@@ -201,7 +201,7 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
             d = d.rsplit("/", 1)[0] or "/"
 
     def wanted(self, p):
-        return (self.sel.selected(p) or self.pinned(p)) and not p.lower().endswith(REMOTE_TEMP)
+        return (self.sel.selected(p) or self.pinned(p)) and not p.lower().endswith(REMOTE_TEMP) and p.rsplit("/", 1)[-1].lower() not in FOREIGN_SERVICE
 
     def maybe_below(self, p):
         return self.sel.has_include_below(p) or p.rstrip("/") in self._pin_anc or (p == "/" and bool(self._pins))

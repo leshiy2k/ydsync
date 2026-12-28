@@ -1441,6 +1441,15 @@ class TestUpDeleteAct(TestWeb):
             self.post("/api/up_delete_act", {"paths": ["/a/y.txt"], "action": "bogus"})
 
 
+class TestArchiveKeyboard(unittest.TestCase):
+    def test_archive_tab_has_keyboard_navigation(self):
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s = open(os.path.join(here, "ydsync", "webui.html"), encoding="utf-8").read()
+        for part in ("function arSetCur(", "async function arTreeKey(", 'if (tab !== "arch"', 'row.dataset.rel = it.rel'):
+            self.assertIn(part, s, part)
+
+
 class TestListKeyboard(unittest.TestCase):
     def test_all_checkbox_dialogs_have_keyboard_navigation(self):
         """В окнах со списками флажков (ждут выгрузки, не выгружаются, ждут решения об удалении) можно ходить стрелками и ставить флажок пробелом."""

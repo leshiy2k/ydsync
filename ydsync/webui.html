@@ -222,7 +222,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <p class="meta" id="trimp"></p>
     <div id="trwrap" class="xlist scroll"><div id="trlist"></div><div id="trSent" class="meta" style="padding:10px 12px"></div></div></div></section>
   <section id="tab-arch" style="display:none"><div class="pane" style="padding:8px 0">
-    <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»).</p>
+    <p class="meta">Локальный архив: файлы, которые программа убрала с устройства (удалены в облаке или снята галочка), по датам. «Восстановить» возвращает их на прежние места в папке синхронизации (при совпадении имени добавляется « (2)»). Клавиши: в дереве ↑↓ по папкам, →← развернуть и свернуть; в списке ↑↓ по строкам, пробел отмечает, Shift+↑↓ отмечает подряд, Enter открывает, Backspace наверх.</p>
     <div class="xtool"><button id="arUp">↑ Вверх</button><button id="arRestore" disabled>♻ Восстановить на устройство</button><button id="arPurge" disabled>Удалить из архива</button><button id="arClean">Очистить по сроку хранения</button><button id="arReload">Обновить</button><button id="arClear" class="danger">Очистить весь архив…</button><span class="meta" id="armsg"></span></div>
     <div class="xsplit">
       <aside class="treepane" id="artree"></aside>
@@ -1494,7 +1494,8 @@ function renderArTree() {
     });
     const row = h("div", {class: "tn" + (rel === arRel ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: rel || "Архив"},
       ar, h("span", {class: "st", text: "📁"}), h("span", {class: "nm", text: name}));
-    row.addEventListener("click", () => loadArchive(rel));
+    row.dataset.rel = rel;
+    row.addEventListener("click", () => { arSetFocus("tree"); loadArchive(rel); });
     T.append(row);
     if (open && arKids[rel]) for (const k of arKids[rel]) add(k.rel, k.name, depth + 1);
   };
@@ -1529,6 +1530,7 @@ async function loadArchive(rel, fresh) {
     cb.addEventListener("change", () => { if (cb.checked) arSel.add(it.rel); else arSel.delete(it.rel); updAr(); });
     const name = it.type === "dir" ? h("a", {href: "#", text: "📁 " + it.name, on: {click: ev => { ev.preventDefault(); loadArchive(it.rel); }}}) : h("a", {href: "/api/archive/file?rel=" + encodeURIComponent(it.rel), target: "_blank", text: "📄 " + it.name});
     const row = h("div", {class: "trow"}, cb, name, h("span", {class: "meta", text: it.type === "file" ? fmt(it.size) : ""}), h("span", {class: "meta", text: fmtDate(new Date(it.mtime * 1000).toISOString())}));
+    row.dataset.rel = it.rel; row.dataset.type = it.type;
     if (it.type === "dir") row.addEventListener("dblclick", () => loadArchive(it.rel));
     L.append(row);
   }
@@ -1544,6 +1546,69 @@ async function arAct(what) {
   } catch (x) { alert(x.message); }
   loadArchive(undefined, true); refreshStatus();
 }
+// клавиатура, как на вкладке «Папки»: в дереве ↑↓ по папкам, →← развернуть и свернуть; в списке ↑↓ по строкам, пробел отмечает
+let arFocus = "list", arCur = -1;
+function arSetFocus(w) { arFocus = w; $("artree").classList.toggle("kact", w === "tree"); $("arlist").classList.toggle("kact", w === "list"); }
+const arRows = () => [...$("arlist").children].filter(r => r.dataset && r.dataset.rel !== undefined && r.classList.contains("trow"));
+function arSetCur(i) {
+  const rs = arRows();
+  rs.forEach(r => r.classList.remove("kcur"));
+  arCur = i;
+  if (rs[i]) { rs[i].classList.add("kcur"); rs[i].scrollIntoView({block: "nearest"}); }
+}
+function arFlip(r, v) { const c = r.firstElementChild; if (c && c.checked !== v) { c.checked = v; c.dispatchEvent(new Event("change")); } }
+async function arToggle() {
+  if (arOpen.has(arRel)) arOpen.delete(arRel); else { arOpen.add(arRel); await arEnsure(arRel); }
+  renderArTree();
+}
+async function arTreeKey(k) {
+  if (k === "ArrowRight") {
+    if (!arOpen.has(arRel)) await arToggle();
+    else { const f = (arKids[arRel] || [])[0]; if (f) loadArchive(f.rel); }
+  } else if (arOpen.has(arRel) && arRel) await arToggle();
+  else if (arRel) loadArchive(arRel.split("/").slice(0, -1).join("/"));
+}
+$("artree").addEventListener("mousedown", () => arSetFocus("tree"));
+document.querySelector("#tab-arch .xright").addEventListener("mousedown", () => arSetFocus("list"));
+$("arlist").addEventListener("click", ev => { const r = ev.target.closest(".trow"); if (r) arSetCur(arRows().indexOf(r)); });
+arSetFocus("list");
+document.addEventListener("keydown", async ev => {
+  if (tab !== "arch" || ev.ctrlKey && ev.key.toLowerCase() !== "a" || ev.altKey || ev.metaKey) return;
+  const t = ev.target, tg = t.tagName;
+  if (tg === "TEXTAREA" || tg === "SELECT" || (tg === "INPUT" && t.type !== "checkbox")) return;
+  const k = ev.key;
+  if ((k === " " || k === "Enter") && (tg === "BUTTON" || (tg === "A" && k === "Enter"))) return;
+  if (tg === "INPUT" && k === " ") t.blur();                       // иначе флажок переключится ещё и сам
+  const rs = arRows();
+  let ok = true;
+  if (arFocus === "tree") {
+    if (k === "ArrowDown" || k === "ArrowUp") {
+      const tr = [...$("artree").querySelectorAll(".tn")], i = tr.findIndex(r => r.dataset.rel === arRel), n = tr[i + (k === "ArrowDown" ? 1 : -1)];
+      if (n) loadArchive(n.dataset.rel);
+    } else if (k === "ArrowRight" || k === "ArrowLeft") await arTreeKey(k);
+    else if (k === "Enter") await arToggle();
+    else if (k === "Backspace") $("arUp").click();
+    else ok = false;
+  } else if (k === "ArrowDown" || k === "ArrowUp" || k === "PageDown" || k === "PageUp" || k === "Home" || k === "End") {
+    if (!rs.length) return;
+    const step = {ArrowDown: 1, ArrowUp: -1, PageDown: 12, PageUp: -12}[k];
+    const from = arCur;
+    const i = k === "Home" ? 0 : k === "End" ? rs.length - 1 : from < 0 ? (step > 0 ? 0 : rs.length - 1) : Math.max(0, Math.min(rs.length - 1, from + step));
+    if (ev.shiftKey) for (let j = Math.min(Math.max(from, 0), i); j <= Math.max(Math.max(from, 0), i); j++) arFlip(rs[j], true);
+    arSetCur(i);
+  } else if (k === " ") {
+    const r = rs[arCur >= 0 ? arCur : 0];
+    if (r) { if (arCur < 0) arSetCur(0); arFlip(r, !r.firstElementChild.checked); }
+  } else if (k === "Enter") {
+    const r = rs[arCur];
+    if (r && r.dataset.type === "dir") loadArchive(r.dataset.rel);
+    else if (r) window.open("/api/archive/file?rel=" + encodeURIComponent(r.dataset.rel), "_blank");
+  } else if (k === "Backspace") $("arUp").click();
+  else if (k === "Escape") rs.forEach(r => arFlip(r, false));
+  else if (k.toLowerCase() === "a" && ev.ctrlKey) rs.forEach(r => arFlip(r, true));
+  else ok = false;
+  if (ok) ev.preventDefault();
+});
 $("arRestore").addEventListener("click", () => arAct("restore"));
 $("arPurge").addEventListener("click", () => arAct("purge"));
 $("arClean").addEventListener("click", async () => {

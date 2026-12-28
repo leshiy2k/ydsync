@@ -2687,6 +2687,15 @@ class TestFilepart(Up):
         self.cycle()
         self.assertNotIn("/a/other.mov.filepart", self.fake.files)
 
+    def test_foreign_service_files_are_not_downloaded(self):
+        self.fake.put("/a/.dropbox.attr", b"x")
+        self.fake.put("/a/.localized", b"")
+        self.fake.put("/a/ok2.txt", b"ok")
+        self.cycle()
+        self.assertTrue(os.path.exists(self.lp("/a/ok2.txt")))
+        self.assertFalse(os.path.exists(self.lp("/a/.dropbox.attr")))
+        self.assertFalse(os.path.exists(self.lp("/a/.localized")))
+
 
 class TestProbeFiles(Up):
     def test_orphan_probes_are_never_uploaded_and_get_cleaned(self):

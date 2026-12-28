@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       YDSYNC_CLIENT_SECRET: ${{ secrets.YDSYNC_CLIENT_SECRET }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}      # запросы к api.github.com из скриптов сборки (лимит без токена)
     steps:
       - uses: actions/checkout@v4
 
@@ -170,6 +171,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       YDSYNC_CLIENT_SECRET: ${{ secrets.YDSYNC_CLIENT_SECRET }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}      # запросы к api.github.com из скриптов сборки (лимит без токена)
     steps:
       - uses: actions/checkout@v4
       - name: Инструменты сборки

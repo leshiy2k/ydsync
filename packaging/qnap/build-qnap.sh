@@ -24,12 +24,28 @@ fetch_python() {   # fetch_python <arch> <куда>: распаковывает 
   python3 - "$dest" "$(triple "$arch")" <<'EOP'
 import hashlib, json, re, subprocess, sys, urllib.request
 dest, triple = sys.argv[1], sys.argv[2]
-rel = json.load(urllib.request.urlopen("https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"))
+def get(url, tries=5):
+    import os, time, urllib.error
+    hd = {"User-Agent": "ydsync-build"}
+    tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if tok and url.startswith("https://api.github.com/"):
+        hd["Authorization"] = "Bearer " + tok          # без токена у общего адреса раннера лимит 60 запросов в час
+    for i in range(tries):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(url, headers=hd), timeout=120).read()
+        except urllib.error.HTTPError as e:
+            if i == tries - 1 or e.code not in (403, 429, 500, 502, 503, 504):
+                raise
+        except OSError:
+            if i == tries - 1:
+                raise
+        time.sleep(10 * (i + 1))
+rel = json.loads(get("https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"))
 pat = re.compile(r"^cpython-3\.12\.\d+\+\d+-%s-install_only\.tar\.gz$" % re.escape(triple))
 asset = next(a for a in rel["assets"] if pat.match(a["name"]))
 sums = next(a for a in rel["assets"] if a["name"] == "SHA256SUMS")
-want = {l.split()[1].lstrip("*"): l.split()[0] for l in urllib.request.urlopen(sums["browser_download_url"]).read().decode().splitlines() if l.strip()}
-data = urllib.request.urlopen(asset["browser_download_url"]).read()
+want = {l.split()[1].lstrip("*"): l.split()[0] for l in get(sums["browser_download_url"]).decode().splitlines() if l.strip()}
+data = get(asset["browser_download_url"])
 if hashlib.sha256(data).hexdigest() != want[asset["name"]]:
     sys.exit("контрольная сумма Python не совпала: " + asset["name"])
 open(dest + "/python.tar.gz", "wb").write(data)
