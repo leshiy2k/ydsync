@@ -6,6 +6,7 @@ import sys
 import time
 
 from . import autostart
+from . import longpath
 from . import config as cfgmod
 from .api import Api
 from .db import DB
@@ -116,6 +117,8 @@ def build(args, need_api=True, dry=False):
     logging.basicConfig(level=getattr(logging, str(cfg["log_level"]).upper(), logging.INFO),
                         format="%(asctime)s %(levelname)s %(message)s")
     threading.excepthook = _log_thread_exception
+    if cfg.get("win_long_paths", True) and longpath.install():
+        logging.getLogger("ydsync").info("Windows: пути длиннее %d знаков открываются в форме \\\\?\\ (win_long_paths)", longpath.LIMIT)
     os.makedirs(cfg["state_dir"], exist_ok=True)
     sd = cfg["state_dir"]
     db = DB(os.path.join(sd, "cloud.db"), cfg.get("db_cache_mb", 64), os.path.join(sd, "state.db"),
@@ -199,7 +202,7 @@ def _stack_dump_on_signal():
 def main(argv=None):
     autostart.wait_old_daemon()
     _stack_dump_on_signal()
-    ap = argparse.ArgumentParser(prog="ydsync", description="Одностороннее зеркало Яндекс Диска")
+    ap = argparse.ArgumentParser(prog="ydsync", description="Клиент Яндекс Диска: зеркало облака, по желанию с выгрузкой обратно")
     ap.add_argument("--config", default=cfgmod.default_config_path())
     from . import __version__
     ap.add_argument("--version", action="version", version="ydsync " + __version__)

@@ -18,22 +18,41 @@ SQL = """
 SELECT n.md5 AS md5, n.size AS size, n.path AS path, n.modified AS modified
 FROM nodes n JOIN (
     SELECT md5, size FROM nodes
-    WHERE type='file' AND md5 IS NOT NULL AND md5 != '' AND size >= ?
+    WHERE type='file' AND md5 IS NOT NULL AND md5 != '' AND size >= ?%s
     GROUP BY md5, size HAVING COUNT(*) > 1
 ) g ON n.md5 = g.md5 AND n.size = g.size
-WHERE n.type = 'file'
+WHERE n.type = 'file'%s
 """
+IN_DIR = " AND path > ? AND path < ?"        # путь внутри папки: «папка/» ... «папка0» («0» идёт сразу после «/»)
 
 
-def find(eng, min_size=1 << 20, same_name=False, only_selected=False, progress=None):
+def find(eng, min_size=1 << 20, same_name=False, only_selected=False, progress=None, folder=None, downloaded_only=False):
     """Возвращает {"groups": [...], "total_groups", "total_files", "wasted"}.
-    Группа: {"md5", "size", "files": [{"path", "modified"}]}, файлы отсортированы по пути."""
+    Группа: {"md5", "size", "files": [{"path", "modified"}]}, файлы отсортированы по пути.
+    folder: искать только внутри этой папки облака; downloaded_only: только среди файлов, скачанных на устройство."""
     pg = progress if progress is not None else {}
     pg.update(phase="группировка по md5", n=0)
     groups: dict = {}
-    for r in eng.db.qr(SQL, (max(0, int(min_size)),)):
+    args: tuple = (max(0, int(min_size)),)
+    sql = SQL % ("", "")
+    fol = _norm(folder) if folder else "/"
+    if fol != "/":
+        lo, hi = fol + "/", fol + "0"
+        sql = SQL % (IN_DIR, " AND n.path > ? AND n.path < ?")
+        args = args + (lo, hi, lo, hi)
+    local = None
+    if downloaded_only:
+        pg.update(phase="список скачанных")
+        if fol != "/":
+            local = {r["path"] for r in eng.db.qr("SELECT path FROM local WHERE path > ? AND path < ?", (fol + "/", fol + "0"))}
+        else:
+            local = {r["path"] for r in eng.db.qr("SELECT path FROM local")}
+        pg.update(phase="группировка по md5")
+    for r in eng.db.qr(sql, args):
         path = r["path"]
         if skip_name(posixpath.basename(path).lower()):
+            continue
+        if local is not None and path not in local:
             continue
         if only_selected and not eng.sel.selected(path):
             continue

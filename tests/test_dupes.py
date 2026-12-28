@@ -69,6 +69,19 @@ class TestDupes(Base):
         v = self.scan(min_mb=1)
         self.assertEqual(self.paths(v), [["/d/copy/one.bin", "/d/one.bin", "/d/other-name.bin"]])
 
+    def test_folder_limits_search(self):
+        self.assertEqual(self.scan(folder="/d/copy")["groups"], [])              # одна копия внутри папки: дублей нет
+        v = self.scan(folder="/d/")
+        self.assertEqual(len(v["groups"]), 2)
+        self.assertEqual(self.scan(folder="/dd")["groups"], [])                  # соседняя папка с похожим именем не считается
+
+    def test_downloaded_only_skips_cloud_only_copies(self):
+        self.db.x("DELETE FROM local WHERE path=?", ("/d/one.bin",))
+        v = self.scan(folder="/d", min_mb=1)
+        self.assertEqual(self.paths(v), [["/d/copy/one.bin", "/d/one.bin", "/d/other-name.bin"]])
+        v = self.scan(folder="/d", min_mb=1, downloaded_only=True)
+        self.assertEqual(self.paths(v), [["/d/copy/one.bin", "/d/other-name.bin"]])
+
     def test_same_name_splits_groups(self):
         v = self.scan(same_name=True)
         self.assertEqual(self.paths(v), [["/d/copy/one.bin", "/d/one.bin"]])     # другое имя не считается дублем

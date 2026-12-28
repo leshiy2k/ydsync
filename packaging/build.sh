@@ -49,7 +49,7 @@ Architecture: all
 Depends: python3 (>= 3.9), util-linux
 Recommends: python3-pyqt5
 Maintainer: ydsync <root@localhost>
-Description: зеркало Яндекс Диска с веб-интерфейсом
+Description: клиент Яндекс Диска с веб-интерфейсом
  Выбор папок и файлов галочками, принудительное скачивание, удаление копии при снятии выбора.
  Работает на документированном REST API Яндекс Диска.
 EOC
@@ -72,7 +72,7 @@ cat > "$T/SPECS/ydsync.spec" <<EOC
 Name: ydsync
 Version: $VER
 Release: 1
-Summary: Односторонне зеркало Яндекс Диска с веб-интерфейсом
+Summary: Клиент Яндекс Диска (зеркало, по желанию двусторонний) с веб-интерфейсом
 License: MIT
 BuildArch: noarch
 Requires: python3 >= 3.9, util-linux

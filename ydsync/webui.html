@@ -41,6 +41,7 @@ main>section{flex:1;min-height:0;flex-direction:column;display:flex}
 .crumbs{margin:6px 0 8px;display:flex;flex-wrap:wrap;gap:2px;align-items:center;color:var(--mut)}
 .crumbs a{color:var(--acc);cursor:pointer;padding:2px 4px;border-radius:5px}
 .crumbs a:hover{background:var(--line)}
+.crow{display:flex;align-items:flex-start;gap:8px}.crow>.crumbs{flex:1;min-width:0}.crow>button{flex:none;margin:2px 0 4px}
 .list{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .acts{display:flex;gap:4px}
 .ctx{position:fixed;z-index:50;min-width:240px;background:var(--bg,#fff);color:inherit;border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:4px 0}
@@ -92,7 +93,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .xsplit{display:flex;gap:10px;align-items:stretch;flex:1;min-height:0}
 .treepane{width:280px;flex:none;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 0;font-size:14px}
 .xright{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
-.xright>.crumbs,.xright>.banner,.xright>.xhead,.xright>.xstatus{flex:none}
+.xright>.crow,.xright>.crumbs,.xright>.banner,.xright>.xhead,.xright>.xstatus{flex:none}
 .tn{display:flex;align-items:center;gap:2px;padding:3px 8px 3px 4px;cursor:pointer;white-space:nowrap;overflow:hidden}
 .tn:hover{background:rgba(120,120,120,.15)}
 .tn.sel{background:rgba(43,108,255,.2);font-weight:600}
@@ -166,7 +167,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     <div class="xsplit">
       <aside class="treepane" id="tree"></aside>
       <div class="xright">
-        <div class="crumbs" id="crumbs"></div>
+        <div class="crow"><div class="crumbs" id="crumbs"></div><button id="tbDup" title="Найти файлы с одинаковым содержимым в этой папке">👯 Дубли в папке ▾</button></div>
         <div class="banner" id="snote" style="display:none"></div>
         <div class="xhead" id="xhead"></div>
         <div class="xlist scroll" id="list" tabindex="0"></div>
@@ -202,7 +203,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
       <label class="meta">Не меньше <input type="number" id="dupmin" value="1" min="0" step="0.1" style="width:70px"> МБ</label>
       <label class="meta"><input type="checkbox" id="dupname"> только с одинаковым именем</label>
       <label class="meta"><input type="checkbox" id="dupsel"> только выбранные для синхронизации</label>
-      <button id="dupscan">Найти дубли</button><span class="meta" id="dupmsg"></span>
+      <button id="dupscan">Найти дубли</button><span class="meta" id="dupmsg"></span><span class="meta" id="dupfol" style="display:none"></span>
       <label class="meta" style="flex-basis:100%">Отметить лишние: <select id="dupmode"><option value="old">оставить самый старый</option><option value="new">оставить самый новый</option><option value="short">оставить с самым коротким путём</option><option value="long">оставить с самым длинным путём</option></select></label>
       <button id="dupmark" disabled>Отметить</button><button id="dupclear" disabled>Снять отметки</button><button id="dupdel" class="danger" disabled>Удалить отмеченные</button><span class="meta" id="dupcnt"></span></div>
     <div id="duplist" class="list scroll" style="margin-top:2px"></div></div></section>
@@ -2039,18 +2040,45 @@ async function loadDupes() {
     dupGroups = j.groups || [];
     const p = j.params || {};
     $("dupmsg").textContent = dupGroups.length
-      ? "Групп: " + j.total_groups.toLocaleString("ru-RU") + ", файлов: " + dupGroups.reduce((a, g) => a + g.files.length, 0).toLocaleString("ru-RU") + ", лишнее место: " + fmt(j.wasted) + (p.min_mb != null ? " (от " + p.min_mb + " МБ" + (p.same_name ? ", одно имя" : "") + (p.only_selected ? ", только выбранные" : "") + ")" : "")
+      ? "Групп: " + j.total_groups.toLocaleString("ru-RU") + ", файлов: " + dupGroups.reduce((a, g) => a + g.files.length, 0).toLocaleString("ru-RU") + ", лишнее место: " + fmt(j.wasted) + (p.min_mb != null ? " (от " + p.min_mb + " МБ" + (p.same_name ? ", одно имя" : "") + (p.only_selected ? ", только выбранные" : "") + (p.folder ? ", папка " + p.folder + (p.downloaded_only ? ", только скачанные" : "") : "") + ")" : "")
       : "Дублей не найдено";
     const alive = new Set(dupGroups.flatMap(g => g.files.map(f => f.path)));
     dupMarks = new Set([...dupMarks].filter(x => alive.has(x)));
   }
   dupRender();
 }
-$("dupscan").addEventListener("click", async () => {
-  dupSave(); dupMarks = new Set(); dupGroups = []; dupShown = "";
-  await api("/api/dupes/scan", {min_mb: parseFloat($("dupmin").value) || 0, same_name: $("dupname").checked, only_selected: $("dupsel").checked});
-  loadDupes();
+let dupFolder = "", dupDl = false;
+function dupFolderNote() {
+  const s = $("dupfol");
+  s.style.display = dupFolder ? "" : "none"; s.textContent = "";
+  if (!dupFolder) return;
+  s.append("Папка: " + dupFolder + (dupDl ? " (только скачанные) " : " (с файлами только в облаке) "),
+    h("a", {text: "✕ весь диск", style: "cursor:pointer;color:var(--acc)", on: {click: () => { dupFolder = ""; dupDl = false; dupFolderNote(); }}}));
+}
+$("tbDup").addEventListener("click", ev => {
+  ev.stopPropagation(); hideMenu();
+  const where = cur === "/" ? "весь диск" : cur;
+  const m = h("div", {class: "ctx", id: "ctx"});
+  m.append(h("div", {text: "Дубли в «" + where + "»", style: "font-weight:600;cursor:default"}), h("hr"));
+  for (const [label, dl] of [["Только среди скачанных", true], ["Включить остающиеся только в облаке", false]]) {
+    m.append(h("div", {text: label, on: {click: e2 => { e2.stopPropagation(); hideMenu(); dupFolderScan(cur === "/" ? "" : cur, dl); }}}));
+  }
+  document.body.append(m);
+  const b = $("tbDup").getBoundingClientRect(), r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(b.right - r.width, innerWidth - r.width - 4)) + "px";
+  m.style.top = (b.bottom + 4) + "px";
 });
+async function dupFolderScan(folder, dl) {
+  dupFolder = folder; dupDl = dl; dupFolderNote();
+  document.querySelector('nav.tabs button[data-t="dupes"]').click();
+  await dupStart();
+}
+$("dupscan").addEventListener("click", dupStart);
+async function dupStart() {
+  dupSave(); dupMarks = new Set(); dupGroups = []; dupShown = "";
+  await api("/api/dupes/scan", {min_mb: parseFloat($("dupmin").value) || 0, same_name: $("dupname").checked, only_selected: $("dupsel").checked, folder: dupFolder, downloaded_only: dupFolder ? dupDl : false});
+  loadDupes();
+}
 $("dupmode").addEventListener("change", dupSave);
 $("dupmark").addEventListener("click", () => {
   dupSave(); dupMarks = new Set();

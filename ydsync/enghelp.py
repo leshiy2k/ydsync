@@ -36,7 +36,8 @@ def long_paths_enabled():
 
 def path_too_long(lp, win):
     """True, если Windows не даст создать файл по этому пути (ограничение MAX_PATH при выключенных длинных путях)."""
-    if not win or long_paths_enabled():
+    from . import longpath
+    if not win or long_paths_enabled() or longpath.active():
         return False
     import os
     return len(lp) > WIN_PATH_MAX or len(os.path.dirname(lp)) > WIN_DIR_MAX

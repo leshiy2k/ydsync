@@ -635,7 +635,7 @@ class App:
         self.cache.clear()
         return {"results": res}
 
-    def dupes_scan(self, min_mb=1.0, same_name=False, only_selected=False):
+    def dupes_scan(self, min_mb=1.0, same_name=False, only_selected=False, folder="", downloaded_only=False):
         if self.dupes_state.get("state") == "running":
             return
         try:
@@ -643,13 +643,16 @@ class App:
         except (TypeError, ValueError):
             raise ValueError("min_mb")
         pg = {"phase": "старт", "n": 0, "t0": time.time()}
-        params = {"min_mb": float(min_mb), "same_name": bool(same_name), "only_selected": bool(only_selected)}
+        folder = str(folder or "")
+        folder = "/" + "/".join(x for x in folder.split("/") if x) if folder.strip("/") else ""
+        params = {"min_mb": float(min_mb), "same_name": bool(same_name), "only_selected": bool(only_selected),
+                  "folder": folder, "downloaded_only": bool(downloaded_only)}
         self.dupes_state = {"state": "running", "progress": pg, "params": params}
 
         def job():
             from . import dupes
             try:
-                r = dupes.find(self.eng, min_size, bool(same_name), bool(only_selected), pg)
+                r = dupes.find(self.eng, min_size, bool(same_name), bool(only_selected), pg, folder or None, bool(downloaded_only))
                 self.dupes_state = dict(r, state="done", at=time.time(), params=params)
             except Exception as e:
                 log.warning("поиск дублей: %s", e)
@@ -1089,7 +1092,7 @@ class App:
 
     # Группы страницы настроек: порядок групп и порядок полей внутри группы. Не названное здесь попадает в «Прочее».
     SETTING_GROUPS = (
-        ("Папки и место", ("mirror_root", "archive_root", "min_free_gb")),
+        ("Папки и место", ("mirror_root", "archive_root", "min_free_gb", "win_long_paths")),
         ("Скачивание и обход облака", ("download_workers", "scan_workers", "rps_max", "poll_seconds", "full_scan_hours",
                                        "fast_recent", "fail_attempts", "fail_retry_hours")),
         ("Выбор папок и удаления", ("selection_compact", "on_unselect", "on_remote_delete", "max_delete")),
@@ -1935,7 +1938,8 @@ def make_handler(app, user, password):
                         raise ValueError("paths")
                     return self._send(200, app.public_unlink(paths[:200]))
                 elif path == "/api/dupes/scan":
-                    app.dupes_scan(body.get("min_mb", 1), bool(body.get("same_name")), bool(body.get("only_selected")))
+                    app.dupes_scan(body.get("min_mb", 1), bool(body.get("same_name")), bool(body.get("only_selected")),
+                                   str(body.get("folder") or ""), bool(body.get("downloaded_only")))
                 elif path == "/api/dupes/delete":
                     groups = body.get("groups")
                     if not isinstance(groups, list) or not groups or not all(isinstance(g, dict) for g in groups):
