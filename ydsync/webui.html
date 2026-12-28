@@ -1080,10 +1080,10 @@ async function doSearch(text) {
   searchQ = text; sel = new Set(); lastIdx = -1; crumbs();
   await reload();
 }
-let kidsBusy = false;
+let kidsAgain = false, kidsBusy = false;
 async function refreshKids() {
   // значки папок в левом дереве обновляем и у родителей/раскрытых узлов, а не только у открытой папки
-  if (kidsBusy) return;
+  if (kidsBusy) { kidsAgain = true; return; }       // идёт проход: после него повторим, иначе родители остаются со старыми значками
   kidsBusy = true;
   try {
     const todo = new Set(["/"]); let acc = "";
@@ -1100,7 +1100,7 @@ async function refreshKids() {
       } catch (x) {}
     }
     if (changed) renderTree();
-  } finally { kidsBusy = false; }
+  } finally { kidsBusy = false; if (kidsAgain) { kidsAgain = false; refreshKids(); } }
 }
 async function loadTree(force) {
   if (busy) { again = true; return; }
