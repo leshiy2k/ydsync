@@ -128,3 +128,58 @@ class TestSplitFiles(unittest.TestCase):
             self.assertEqual(c.execute("SELECT COUNT(*) FROM upq").fetchone()[0], 2)
             c.close()
             self.assertEqual(db.backup_state(), dst)                          # в тот же день повторно не пишем
+
+
+class TestSeparateLocks(unittest.TestCase):
+    def _db(self, d):
+        return DB(os.path.join(d, "cloud.db"), 16, os.path.join(d, "state.db"), os.path.join(d, "events.db"))
+
+    def test_routing(self):
+        from ydsync.db import route
+        self.assertEqual(route("SELECT * FROM nodes WHERE path=?"), "cloud")
+        self.assertEqual(route("SELECT 1 FROM nodes n LEFT JOIN local l ON l.path=n.path"), "cloud")
+        self.assertEqual(route("SELECT * FROM aidx_dirs"), "cloud")
+        self.assertEqual(route("SELECT * FROM local WHERE path=?"), "st")
+        self.assertEqual(route("SELECT d.path FROM dlq d LEFT JOIN fails f ON f.path=d.path"), "st")
+        self.assertEqual(route("INSERT INTO events(ts) VALUES(1)"), "ev")
+        self.assertEqual(route("SELECT 1"), "cloud")
+
+    def test_state_and_events_do_not_wait_for_cloud_lock(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            db = self._db(d)
+            db.upq_add(["/a"])
+            started, release, done = threading.Event(), threading.Event(), []
+
+            def hold():
+                with db.lock:                      # облачная блокировка занята надолго
+                    started.set()
+                    release.wait(10)
+            th = threading.Thread(target=hold)
+            th.start()
+            started.wait()
+
+            def work():
+                db.upq_add(["/b"])
+                db.local_put("/x", "m", 1, 1.0)
+                db.event_add("k", "/p")
+                done.append(db.upq_count())
+            w = threading.Thread(target=work)
+            w.start()
+            w.join(3)
+            alive = w.is_alive()
+            release.set()
+            th.join()
+            w.join()
+            self.assertFalse(alive, "запись состояния ждала облачную блокировку")
+            self.assertEqual(done, [2])
+
+    def test_cloud_query_with_join_still_works_while_state_busy(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            db = self._db(d)
+            db.put_nodes([("/a/f", "/a", "file", "m", 1, "t")])
+            db.local_put("/a/f", "m", 1, 1.0)
+            with db._op("busy", "st"):
+                r = db.q("SELECT COUNT(*) c FROM nodes n JOIN local l ON l.path=n.path")
+            self.assertEqual(r[0]["c"], 1)

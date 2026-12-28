@@ -689,6 +689,9 @@ class TestLimiterPriority(unittest.TestCase):
 
 class TestFolderState(TestWeb):
     def test_folder_state_counts_unscanned_and_pending_upload(self):
+        # чтение папки в вебе запускает фоновое обновление из облака; в тестовом облаке «/a/ghost» нет, и оно
+        # иногда стирало вставленную строку раньше проверки: фоновое обновление здесь не нужно
+        self.eng.refresh_dir = lambda p, *a, **k: None
         self.post("/api/select", {"path": "/a", "selected": True})
         self.eng.interrupt.clear()
         self.eng.cycle(full=True)
@@ -705,6 +708,7 @@ class TestFolderState(TestWeb):
         self.assertEqual(self.names("/a")["sub"]["pend_up"], 1)
         # непрочитанная выбранная подпапка: ждёт скачивания
         self.db.put_nodes([("/a/ghost", "/a", "dir", None, None, None)])
+        self.db.flush()                           # подсчёт читает без сброса буфера записи: в тесте сбрасываем сами
         self.app.cache.clear()
         self.app._dcache.clear()                  # счётчики поддерева кэшируются пропорционально стоимости расчёта: на загруженной машине кэш мог пережить правку
         self.assertEqual(self.names("/")["a"]["unscanned"], 1)

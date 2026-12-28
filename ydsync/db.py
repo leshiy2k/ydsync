@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -66,6 +67,34 @@ def sub_range(p: str):
     return p.rstrip("/") + "/", p.rstrip("/") + "0"
 
 
+_CLOUD_RE = re.compile(r"\b(nodes|dirs|links|aidx|aidx_dirs)\b")
+_EV_RE = re.compile(r"\bevents\b")
+_ST_RE = re.compile(r"\b(%s)\b" % "|".join(STATE_TABLES))
+
+
+class _Store:
+    """Одно соединение со своей блокировкой: запросы к разным файлам базы не ждут друг друга."""
+    __slots__ = ("name", "c", "lock", "cur")
+
+    def __init__(self, name: str, c):
+        self.name = name
+        self.c = c
+        self.lock = threading.RLock()
+        self.cur: Optional[tuple] = None                 # (поток, запрос, время): кто сейчас держит блокировку
+
+
+def route(sql: str) -> str:
+    """Какое соединение выполняет запрос: облачное видит все три файла (запросы с соединениями таблиц разных
+    файлов идут через него), запросы только к состоянию или только к журналу не занимают облачную блокировку."""
+    if _CLOUD_RE.search(sql):
+        return "cloud"
+    if _EV_RE.search(sql):
+        return "ev"
+    if _ST_RE.search(sql):
+        return "st"
+    return "cloud"
+
+
 class DB:
     """Запись метаданных обхода идёт пачками: put_nodes/mark_scanned копят строки в памяти,
     flush() записывает всё одной транзакцией. Сброс происходит по размеру буфера, по времени
@@ -96,9 +125,12 @@ class DB:
         if legacy and os.path.exists(legacy) and not os.path.exists(path):
             self._migrate_legacy(legacy)
         self.c = self._open(False)
-        self.lock = threading.RLock()
+        self._cloud = _Store("cloud", self.c)
+        self.lock = self._cloud.lock                     # общая блокировка облачного индекса (и всего, что идёт через него)
+        self._stores = {"cloud": self._cloud,
+                        "st": _Store("st", self._open(False)),
+                        "ev": _Store("ev", self._open(False, cache_mb=16))}
         self._tl = threading.local()
-        self._cur: Optional[tuple] = None                # (поток, начало запроса, время): кто сейчас держит б�
         self._nodes: list = []
         self._dirs: list = []
         self._last_flush = time.monotonic()
@@ -106,27 +138,28 @@ class DB:
             self.c.execute("PRAGMA journal_mode=WAL")
             self.c.execute("PRAGMA st.journal_mode=WAL")
             self.c.execute("PRAGMA ev.journal_mode=WAL")
-            for sch in ("main", "st", "ev"):
-                self.c.execute("PRAGMA %s.synchronous=NORMAL" % sch)
-                self.c.execute("PRAGMA %s.journal_size_limit=268435456" % sch)   # после сброса журнал усекается до 256 МБ
-            self.c.execute("PRAGMA wal_autocheckpoint=20000")   # ~80 МБ журнала между сбросами в файл
+            for st in self._stores.values():
+                for sch in ("main", "st", "ev"):
+                    st.c.execute("PRAGMA %s.synchronous=NORMAL" % sch)
+                    st.c.execute("PRAGMA %s.journal_size_limit=268435456" % sch)   # после сброса журнал усекается до 256 МБ
+                st.c.execute("PRAGMA wal_autocheckpoint=20000")   # ~80 МБ журнала между сбросами в файл
             self.c.executescript(SCHEMA_CLOUD)
             self.c.executescript(SCHEMA_STATE)
             self.c.executescript(SCHEMA_EVENTS)
             cols = [r[1] for r in self.c.execute("PRAGMA st.table_info(local)")]
-            if "mtime" not in cols:                      # миграция: mtime локального файла на момент синхрони�
+            if "mtime" not in cols:                      # миграция: mtime локального файла на момент синхронизации
                 self.c.execute("ALTER TABLE st.local ADD COLUMN mtime REAL")
             ncols = [r[1] for r in self.c.execute("PRAGMA table_info(nodes)")]
-            if "lname" not in ncols:                     # миграция: имя в нижнем регистре для быстрого поис�
+            if "lname" not in ncols:                     # миграция: имя в нижнем регистре для быстрого поиска
                 self.c.execute("ALTER TABLE nodes ADD COLUMN lname TEXT")
 
-    def _open(self, readonly: bool, timeout: float = 30.0):
+    def _open(self, readonly: bool, timeout: float = 30.0, cache_mb: Optional[int] = None):
         """Соединение с тремя файлами: облачный индекс как main, состояние (st) и журнал (ev) через ATTACH."""
         c = sqlite3.connect(self.path, timeout=timeout, check_same_thread=False, isolation_level=None)
         c.row_factory = sqlite3.Row
         c.execute("ATTACH DATABASE ? AS st", (self.state_path,))
         c.execute("ATTACH DATABASE ? AS ev", (self.events_path,))
-        c.execute("PRAGMA cache_size=-%d" % (max(16, int(self.cache_mb)) * 1024))   # кэш страниц (db_cache_mb)
+        c.execute("PRAGMA cache_size=-%d" % (max(16, int(cache_mb or self.cache_mb)) * 1024))   # кэш страниц (db_cache_mb)
         if readonly:
             c.execute("PRAGMA query_only=1")
         return c
@@ -211,46 +244,47 @@ class DB:
 
     # ---------- общие операции ----------
     @contextlib.contextmanager
-    def _op(self, what: str):
-        """Блокировка базы с диагностикой: долгое ожидание (>3 с) или долгий запрос (>5 с) попадают в журнал
+    def _op(self, what: str, store: str = "cloud"):
+        """Блокировка соединения с диагностикой: долгое ожидание (>3 с) или долгий запрос (>5 с) пишутся в журнал
         вместе с тем, кто держал блокировку."""
+        st = self._stores[store] if hasattr(self, "_stores") else self._cloud
         t0 = time.monotonic()
-        holder = self._cur
-        with self.lock:
+        holder = st.cur
+        with st.lock:
             t1 = time.monotonic()
-            prev = self._cur
-            self._cur = (threading.current_thread().name, what[:90], t1)
+            prev = st.cur
+            st.cur = (threading.current_thread().name, what[:90], t1)
             try:
-                yield
+                yield st
             finally:
-                self._cur = prev
+                st.cur = prev
                 t2 = time.monotonic()
                 if t1 - t0 > 3:
-                    h = ("держал: поток %s, запрос %r, уже %.1f с" % (holder[0], holder[1], t1 - holder[2])) if holder else "держатель неизвестен"
+                    h = ("держал: поток %s, запрос %r, уже %.1f с" % (holder[0], holder[1], t1 - holder[2])) if holder else "держатель уже вышел"
                     log.warning("база: ожидание блокировки %.1f с для %r (%s)", t1 - t0, what[:90], h)
                 if t2 - t1 > 5:
-                    log.warning("база: медленный запрос %.1f с: %r (поток %s)", t2 - t1, what[:90], threading.current_thread().name)
+                    log.warning("база: медленный запрос %.1f с: %r (поток %s)", t2 - t1, what[:90], threading.current_thread())
 
     def q(self, sql: str, args: Any = (), fresh: bool = True) -> list[sqlite3.Row]:
-        with self._op(sql):
-            if fresh:
+        with self._op(sql, route(sql)) as st:
+            if fresh and st is self._cloud:              # буфер хранит только узлы и папки облака
                 self.flush()
-            return self.c.execute(sql, args).fetchall()
+            return st.c.execute(sql, args).fetchall()
 
     def x(self, sql: str, args: Any = ()) -> None:
-        with self._op(sql):
-            self.c.execute(sql, args)
+        with self._op(sql, route(sql)) as st:
+            st.c.execute(sql, args)
 
     def many(self, sql: str, rows: list) -> None:
         if not rows:
             return
-        with self._op(sql):
-            self.c.execute("BEGIN")
+        with self._op(sql, route(sql)) as st:
+            st.c.execute("BEGIN")
             try:
-                self.c.executemany(sql, rows)
-                self.c.execute("COMMIT")
+                st.c.executemany(sql, rows)
+                st.c.execute("COMMIT")
             except Exception:
-                self.c.execute("ROLLBACK")
+                st.c.execute("ROLLBACK")
                 raise
 
     def _iter(self, sql: str, args: Any = ()):
@@ -424,17 +458,14 @@ class DB:
         return {r["path"]: r["name"] for r in self.q("SELECT path,name FROM fsnames", fresh=False)}
 
     def fsnames_del(self, path: str) -> None:
-        with self.lock:
-            self.c.execute("BEGIN")
-            self.c.execute("DELETE FROM fsnames WHERE path=?", (path,))
-            self.c.execute("COMMIT")
+        with self._op("fsnames_del", "st") as st:
+            st.c.execute("BEGIN")
+            st.c.execute("DELETE FROM fsnames WHERE path=?", (path,))
+            st.c.execute("COMMIT")
 
     def fsnames_put(self, rows: dict) -> None:
         if rows:
-            with self.lock:
-                self.c.execute("BEGIN")
-                self.c.executemany("INSERT OR REPLACE INTO fsnames(path,name) VALUES(?,?)", list(rows.items()))
-                self.c.execute("COMMIT")
+            self.many("INSERT OR REPLACE INTO fsnames(path,name) VALUES(?,?)", list(rows.items()))
 
     # ---------- журнал изменений ----------
     def event_add(self, kind: str, path: str, info: str = "") -> None:
