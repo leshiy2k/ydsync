@@ -1,7 +1,7 @@
 # /volume1/Docker/ydsync/config/config.toml
 # Пути внутри контейнера. Менять нужно, только если поменял монтирование (-v) в docker run.
 token_file   = "/config/token"
-state_dir    = "/config"            # здесь лежат ydsync.db и selection.txt
+state_dir    = "/config"            # здесь лежат cloud.db, state.db, events.db и selection.txt
 mirror_root  = "/data/mirror"       # сюда складывается копия
 archive_root = "/data/archive"      # сюда уходит то, что удалили в облаке
 

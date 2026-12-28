@@ -108,7 +108,9 @@ def build(args, need_api=True, dry=False):
                         format="%(asctime)s %(levelname)s %(message)s")
     threading.excepthook = _log_thread_exception
     os.makedirs(cfg["state_dir"], exist_ok=True)
-    db = DB(os.path.join(cfg["state_dir"], "ydsync.db"), cfg.get("db_cache_mb", 64))
+    sd = cfg["state_dir"]
+    db = DB(os.path.join(sd, "cloud.db"), cfg.get("db_cache_mb", 64), os.path.join(sd, "state.db"),
+            os.path.join(sd, "events.db"), legacy=os.path.join(sd, "ydsync.db"))
     sel = Selection(os.path.join(cfg["state_dir"], "selection.txt"))
     api = Api(cfg) if need_api else None
     return cfg, db, sel, Engine(cfg, db, api, sel, dry=dry)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -9,34 +10,43 @@ from typing import Any, Optional
 
 log = logging.getLogger("ydsync.db")
 
-SCHEMA = """
+# Три файла базы. Основное соединение открывает облачный индекс (main), остальные подключаются через ATTACH
+# под именами st и ev: неполные имена таблиц в запросах находятся сами, поэтому SQL остаётся прежним.
+SCHEMA_CLOUD = """
 CREATE TABLE IF NOT EXISTS nodes(
   path TEXT PRIMARY KEY, parent TEXT, type TEXT, md5 TEXT, size INTEGER, modified TEXT);
 CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parent);
 CREATE INDEX IF NOT EXISTS nodes_dirs ON nodes(path) WHERE type='dir';
 CREATE TABLE IF NOT EXISTS dirs(
   path TEXT PRIMARY KEY, scanned REAL DEFAULT 0, hot_until REAL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS local(
-  path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, synced_at REAL);
-CREATE TABLE IF NOT EXISTS noup(path TEXT PRIMARY KEY, size INTEGER, mtime REAL);
-CREATE TABLE IF NOT EXISTS upq(path TEXT PRIMARY KEY, t REAL);
-CREATE TABLE IF NOT EXISTS namecol(path TEXT PRIMARY KEY, cpath TEXT, md5 TEXT, size INTEGER, mtime REAL);
-CREATE TABLE IF NOT EXISTS pins(path TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE IF NOT EXISTS fsnames(path TEXT PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS links(path TEXT PRIMARY KEY, parent TEXT, url TEXT);
 CREATE INDEX IF NOT EXISTS links_parent ON links(parent);
-CREATE TABLE IF NOT EXISTS dlq(path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, modified TEXT);
-CREATE TABLE IF NOT EXISTS fails(path TEXT PRIMARY KEY, n INTEGER, last REAL, nxt REAL, err TEXT);
-CREATE TABLE IF NOT EXISTS arch(apath TEXT PRIMARY KEY, path TEXT, md5 TEXT, size INTEGER, mtime REAL, t REAL);
-CREATE INDEX IF NOT EXISTS arch_md5 ON arch(md5, size);
 CREATE TABLE IF NOT EXISTS aidx(path TEXT PRIMARY KEY, parent TEXT, type TEXT, size INTEGER, mtime REAL);
 CREATE INDEX IF NOT EXISTS aidx_parent ON aidx(parent);
 CREATE TABLE IF NOT EXISTS aidx_dirs(path TEXT PRIMARY KEY, t REAL);
-CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, path TEXT, info TEXT);
-CREATE INDEX IF NOT EXISTS events_path ON events(path);
-CREATE INDEX IF NOT EXISTS events_kind_ts ON events(kind,ts);
 """
+SCHEMA_STATE = """
+CREATE TABLE IF NOT EXISTS st.local(
+  path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, synced_at REAL, mtime REAL);
+CREATE TABLE IF NOT EXISTS st.noup(path TEXT PRIMARY KEY, size INTEGER, mtime REAL);
+CREATE TABLE IF NOT EXISTS st.upq(path TEXT PRIMARY KEY, t REAL);
+CREATE TABLE IF NOT EXISTS st.namecol(path TEXT PRIMARY KEY, cpath TEXT, md5 TEXT, size INTEGER, mtime REAL);
+CREATE TABLE IF NOT EXISTS st.pins(path TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS st.meta(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS st.fsnames(path TEXT PRIMARY KEY, name TEXT);
+CREATE TABLE IF NOT EXISTS st.dlq(path TEXT PRIMARY KEY, md5 TEXT, size INTEGER, modified TEXT);
+CREATE TABLE IF NOT EXISTS st.fails(path TEXT PRIMARY KEY, n INTEGER, last REAL, nxt REAL, err TEXT);
+CREATE TABLE IF NOT EXISTS st.arch(apath TEXT PRIMARY KEY, path TEXT, md5 TEXT, size INTEGER, mtime REAL, t REAL);
+CREATE INDEX IF NOT EXISTS st.arch_md5 ON arch(md5, size);
+"""
+SCHEMA_EVENTS = """
+CREATE TABLE IF NOT EXISTS ev.events(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, path TEXT, info TEXT);
+CREATE INDEX IF NOT EXISTS ev.events_path ON events(path);
+CREATE INDEX IF NOT EXISTS ev.events_kind_ts ON events(kind,ts);
+"""
+STATE_TABLES = ("local", "noup", "upq", "namecol", "pins", "meta", "fsnames", "dlq", "fails", "arch")
+EVENTS_TABLES = ("events",)
+CLOUD_TABLES = ("nodes", "dirs", "links", "aidx", "aidx_dirs")
 
 NODE_UPSERT = """INSERT INTO nodes(path,parent,type,md5,size,modified,lname) VALUES(?,?,?,?,?,?,?)
                  ON CONFLICT(path) DO UPDATE SET parent=excluded.parent, type=excluded.type,
@@ -76,29 +86,101 @@ class DB:
     BATCH_DIRS = 1000
     MAX_AGE = 15.0
 
-    def __init__(self, path: str, cache_mb: int = 64):
+    def __init__(self, path: str, cache_mb: int = 64, state_path: Optional[str] = None,
+                 events_path: Optional[str] = None, legacy: Optional[str] = None):
+        base = path[:-3] if path.endswith(".db") else path
         self.path = path
-        self.c = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self.c.row_factory = sqlite3.Row
+        self.state_path = state_path or base + ".state.db"
+        self.events_path = events_path or base + ".events.db"
+        self.cache_mb = cache_mb
+        if legacy and os.path.exists(legacy) and not os.path.exists(path):
+            self._migrate_legacy(legacy)
+        self.c = self._open(False)
         self.lock = threading.RLock()
         self._tl = threading.local()
-        self._cur: Optional[tuple] = None                # (поток, начало запроса, время): кто сейчас держит блокировку базы
+        self._cur: Optional[tuple] = None                # (поток, начало запроса, время): кто сейчас держит б�
         self._nodes: list = []
         self._dirs: list = []
         self._last_flush = time.monotonic()
         with self.lock:
             self.c.execute("PRAGMA journal_mode=WAL")
-            self.c.execute("PRAGMA synchronous=NORMAL")
-            self.c.execute("PRAGMA journal_size_limit=268435456")   # после сброса журнал усекается до 256 МБ
+            self.c.execute("PRAGMA st.journal_mode=WAL")
+            self.c.execute("PRAGMA ev.journal_mode=WAL")
+            for sch in ("main", "st", "ev"):
+                self.c.execute("PRAGMA %s.synchronous=NORMAL" % sch)
+                self.c.execute("PRAGMA %s.journal_size_limit=268435456" % sch)   # после сброса журнал усекается до 256 МБ
             self.c.execute("PRAGMA wal_autocheckpoint=20000")   # ~80 МБ журнала между сбросами в файл
-            self.c.execute("PRAGMA cache_size=-%d" % (max(16, int(cache_mb)) * 1024))   # кэш страниц (db_cache_mb, по умолчанию 64 МБ)
-            self.c.executescript(SCHEMA)
-            cols = [r[1] for r in self.c.execute("PRAGMA table_info(local)")]
-            if "mtime" not in cols:                      # миграция: mtime локального файла на момент синхронизации
-                self.c.execute("ALTER TABLE local ADD COLUMN mtime REAL")
+            self.c.executescript(SCHEMA_CLOUD)
+            self.c.executescript(SCHEMA_STATE)
+            self.c.executescript(SCHEMA_EVENTS)
+            cols = [r[1] for r in self.c.execute("PRAGMA st.table_info(local)")]
+            if "mtime" not in cols:                      # миграция: mtime локального файла на момент синхрони�
+                self.c.execute("ALTER TABLE st.local ADD COLUMN mtime REAL")
             ncols = [r[1] for r in self.c.execute("PRAGMA table_info(nodes)")]
-            if "lname" not in ncols:                     # миграция: имя в нижнем регистре для быстрого поиска
+            if "lname" not in ncols:                     # миграция: имя в нижнем регистре для быстрого поис�
                 self.c.execute("ALTER TABLE nodes ADD COLUMN lname TEXT")
+
+    def _open(self, readonly: bool, timeout: float = 30.0):
+        """Соединение с тремя файлами: облачный индекс как main, состояние (st) и журнал (ev) через ATTACH."""
+        c = sqlite3.connect(self.path, timeout=timeout, check_same_thread=False, isolation_level=None)
+        c.row_factory = sqlite3.Row
+        c.execute("ATTACH DATABASE ? AS st", (self.state_path,))
+        c.execute("ATTACH DATABASE ? AS ev", (self.events_path,))
+        c.execute("PRAGMA cache_size=-%d" % (max(16, int(self.cache_mb)) * 1024))   # кэш страниц (db_cache_mb)
+        if readonly:
+            c.execute("PRAGMA query_only=1")
+        return c
+
+    def _migrate_legacy(self, legacy: str) -> None:
+        """Однократный переход со старого единого ydsync.db: облачные таблицы остаются копией файла,
+        состояние и журнал переносятся в свои файлы. Старый файл не меняется и не удаляется.
+        Всё готовится во временных файлах .part и переименовывается в конце, прерванный переход повторяется."""
+        import shutil
+        t0 = time.time()
+        log.info("база: переход на раздельные файлы из %s (облако, состояние, журнал)", legacy)
+        parts = [self.path + ".part", self.state_path + ".part", self.events_path + ".part"]
+        for f in parts:
+            for suf in ("", "-wal", "-shm"):
+                with contextlib.suppress(OSError):
+                    os.remove(f + suf)
+        src = sqlite3.connect(legacy, timeout=60)
+        try:
+            src.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            src.close()
+        shutil.copyfile(legacy, parts[0])
+        c = sqlite3.connect(parts[0], isolation_level=None)
+        try:
+            c.execute("ATTACH DATABASE ? AS st", (parts[1],))
+            c.execute("ATTACH DATABASE ? AS ev", (parts[2],))
+            c.executescript(SCHEMA_STATE)
+            c.executescript(SCHEMA_EVENTS)
+            for name, dst in [(t, "st") for t in STATE_TABLES] + [(t, "ev") for t in EVENTS_TABLES]:
+                if not c.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+                    continue
+                have = {r[1] for r in c.execute("PRAGMA main.table_info(%s)" % name)}
+                cols = [r[1] for r in c.execute("PRAGMA %s.table_info(%s)" % (dst, name)) if r[1] in have]
+                cl = ",".join(cols)
+                c.execute("BEGIN")
+                c.execute("INSERT INTO %s.%s(%s) SELECT %s FROM main.%s" % (dst, name, cl, cl, name))
+                c.execute("COMMIT")
+                c.execute("DROP TABLE main.%s" % name)
+            for t, n in (("st", "local"), ("ev", "events")):
+                log.info("база: перенесено %s: %d строк", n, c.execute("SELECT COUNT(*) FROM %s.%s" % (t, n)).fetchone()[0])
+            for sch in ("main", "st", "ev"):
+                c.execute("PRAGMA %s.wal_checkpoint(TRUNCATE)" % sch)
+        except Exception:
+            c.close()
+            for f in parts:
+                for suf in ("", "-wal", "-shm"):
+                    with contextlib.suppress(OSError):
+                        os.remove(f + suf)
+            raise
+        c.close()
+        os.replace(parts[1], self.state_path)
+        os.replace(parts[2], self.events_path)
+        os.replace(parts[0], self.path)               # облако переименовываем последним: по нему видно, что переход закончен
+        log.info("база: переход закончен за %.0f с; старый файл %s оставлен как был", time.time() - t0, legacy)
 
     # ---------- буфер ----------
     def flush(self) -> None:
@@ -174,8 +256,7 @@ class DB:
     def _iter(self, sql: str, args: Any = ()):
         """Ленивый обход большой таблицы отдельным соединением (WAL позволяет читать параллельно)."""
         self.flush()
-        conn = sqlite3.connect(self.path)
-        conn.row_factory = sqlite3.Row
+        conn = self._open(True)
         try:
             cur = conn.execute(sql, args)
             for row in cur:
@@ -191,9 +272,7 @@ class DB:
             self.flush()
         c = getattr(self._tl, "c", None)
         if c is None:
-            c = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
-            c.row_factory = sqlite3.Row
-            c.execute("PRAGMA query_only=1")
+            c = self._open(True)
             self._tl.c = c
         return c.execute(sql, args).fetchall()
 
@@ -224,24 +303,28 @@ class DB:
             last = rows[-1][0]
 
     def checkpoint(self, truncate_over: int = 256 << 20) -> Optional[tuple]:
-        """Сбрасывает журнал WAL в файл базы на отдельном соединении (запросы интерфейса не ждут).
-        PASSIVE никого не блокирует; усечение файла (TRUNCATE) пробуем, только если журнал разросся, и не ждём."""
-        import os
-        try:
-            conn = sqlite3.connect(self.path, timeout=0)
+        """Сбрасывает журнал WAL каждого из трёх файлов на отдельном соединении (запросы интерфейса не ждут).
+        PASSIVE никого не блокирует; усечение файла (TRUNCATE) пробуем, только если журнал разросся.
+        Возвращает результат для облачного индекса."""
+        res = None
+        for i, f in enumerate((self.path, self.state_path, self.events_path)):
             try:
-                r = tuple(conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone())
+                conn = sqlite3.connect(f, timeout=0)
                 try:
-                    big = os.path.getsize(self.path + "-wal") > truncate_over
-                except OSError:
-                    big = False
-                if big:
-                    r = tuple(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
-                return r
-            finally:
-                conn.close()
-        except Exception:
-            return None
+                    r = tuple(conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone())
+                    try:
+                        big = os.path.getsize(f + "-wal") > truncate_over
+                    except OSError:
+                        big = False
+                    if big:
+                        r = tuple(conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
+                finally:
+                    conn.close()
+                if i == 0:
+                    res = r
+            except Exception:
+                pass
+        return res
 
     def start_background(self) -> None:
         """Фоновые службы базы: периодический сброс WAL и разовое заполнение имён для поиска."""
@@ -255,8 +338,43 @@ class DB:
                 self.checkpoint()
                 time.sleep(600)
         threading.Thread(target=ckpt, daemon=True, name="wal-checkpoint").start()
+        threading.Thread(target=self._backup_loop, daemon=True, name="state-backup").start()
         if not self.meta_get("lname_ready"):
             threading.Thread(target=self.build_lname, daemon=True, name="lname-build").start()
+
+    def backup_state(self, keep: int = 7) -> Optional[str]:
+        """Копия файла состояния (то, что нельзя восстановить обходом облака) в подпапку backup рядом с базой.
+        Облачный индекс не копируем: он пересоздаётся обходом."""
+        import datetime
+        d = os.path.join(os.path.dirname(self.state_path), "backup")
+        try:
+            os.makedirs(d, exist_ok=True)
+            dst = os.path.join(d, "state-%s.db" % datetime.date.today().strftime("%Y%m%d"))
+            if os.path.exists(dst):
+                return dst
+            tmp = dst + ".part"
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            conn = sqlite3.connect(self.state_path, timeout=60)
+            try:
+                conn.execute("VACUUM INTO ?", (tmp,))
+            finally:
+                conn.close()
+            os.replace(tmp, dst)
+            old = sorted(f for f in os.listdir(d) if f.startswith("state-") and f.endswith(".db"))
+            for f in old[:-keep]:
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(d, f))
+            return dst
+        except Exception:
+            log.exception("копия файла состояния не создана")
+            return None
+
+    def _backup_loop(self):
+        time.sleep(300)
+        while True:
+            self.backup_state()
+            time.sleep(6 * 3600)
 
     def build_lname(self, batch: int = 3000, pause: float = 0.2) -> None:
         """Разово заполняет nodes.lname у старых строк. Идём по rowid (каждая строка читается один раз),

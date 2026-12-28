@@ -706,6 +706,7 @@ class TestFolderState(TestWeb):
         # непрочитанная выбранная подпапка: ждёт скачивания
         self.db.put_nodes([("/a/ghost", "/a", "dir", None, None, None)])
         self.app.cache.clear()
+        self.app._dcache.clear()                  # счётчики поддерева кэшируются пропорционально стоимости расчёта: на загруженной машине кэш мог пережить правку
         self.assertEqual(self.names("/")["a"]["unscanned"], 1)
 
     def test_partial_folder_is_complete(self):
