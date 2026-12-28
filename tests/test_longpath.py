@@ -15,6 +15,13 @@ class TestExt(unittest.TestCase):
         for p in ("C:\\YandexDisk\\a\\b.txt", "D:/x/y", "\\\\srv\\share\\f.txt", "relative\\p"):
             self.assertEqual(longpath.ext(p, ntpath), p)
 
+    def test_relative_path_is_measured_after_abspath(self):
+        class M:                                   # abspath делает из короткого относительного пути длинный
+            abspath = staticmethod(lambda p: "C:\\" + "d\\" * 130 + p)
+            normpath = staticmethod(ntpath.normpath)
+        r = longpath.ext("f.txt", M)
+        self.assertTrue(r.startswith("\\\\?\\C:\\"), r)
+
     def test_long_drive_path_gets_prefix(self):
         p = deep()
         self.assertGreater(len(p), longpath.LIMIT)

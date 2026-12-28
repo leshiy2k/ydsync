@@ -177,11 +177,12 @@ class DB:
                 with contextlib.suppress(OSError):
                     os.remove(f + suf)
         src = sqlite3.connect(legacy, timeout=60)
+        snap = sqlite3.connect(parts[0])
         try:
-            src.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            src.backup(snap)                  # согласованный снимок вместе с хвостом из -wal (копия файла его терять могла бы)
         finally:
+            snap.close()
             src.close()
-        shutil.copyfile(legacy, parts[0])
         c = sqlite3.connect(parts[0], isolation_level=None)
         try:
             c.execute("ATTACH DATABASE ? AS st", (parts[1],))

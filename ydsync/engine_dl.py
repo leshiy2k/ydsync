@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 import urllib.error
+from .api import Cancelled
 from .enghelp import GIB, WIN_PATH_MAX, DiskFull, log, md5_file, parse_ts, path_too_long
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,15 @@ if TYPE_CHECKING:
     from .engine_host import Host as _Base
 else:
     _Base = object
+
+
+class _Halted:
+    """Для api.fetch(cancel=…): «Остановить демон!» обрывает и крупный файл, не дожидаясь конца (смена выбора скачивание не рвёт)."""
+    def __init__(self, eng):
+        self.eng = eng
+
+    def is_set(self):
+        return bool(self.eng.halted)
 
 
 class DownloadMixin(_Base):
@@ -329,7 +339,10 @@ class DownloadMixin(_Base):
                 def prog(n, st=st):
                     if st is not None:
                         st["done"] = n
-                got = self.api.fetch(href, tmp, size, progress=prog)
+                got = self.api.fetch(href, tmp, size, progress=prog, cancel=_Halted(self))
+            except Cancelled:
+                log.info("скачивание прервано остановкой демона, продолжу с этого места: %s", p)
+                return False
             except (urllib.error.URLError, OSError, TimeoutError) as e:
                 log.warning("загрузка %s: %s (попытка %d)", p, e, attempt + 1)
                 time.sleep(2 ** attempt)

@@ -23,9 +23,6 @@ class TestLocalLevel(unittest.TestCase):
                 self.assertEqual(sorted(db.local_subdirs(base)), dirs, base)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestDbCacheSize(unittest.TestCase):
     def test_cache_size_follows_setting(self):
@@ -98,6 +95,23 @@ class TestSplitFiles(unittest.TestCase):
             self.assertEqual(open(old, "rb").read(), before)               # старый файл не тронут
             db.event_add("y", "/z")
             self.assertEqual(db.events_count("y", 0), 1)
+
+    def test_migration_keeps_wal_tail_while_reader_blocks_checkpoint(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            old = self._legacy(d)
+            w = sqlite3.connect(old)
+            w.execute("PRAGMA journal_mode=WAL")
+            w.execute("PRAGMA wal_autocheckpoint=0")
+            rd = sqlite3.connect(old)
+            rd.execute("BEGIN")
+            rd.execute("SELECT COUNT(*) FROM nodes").fetchall()           # читатель мешает сбросу журнала в основной файл
+            w.execute("INSERT INTO meta VALUES('tail','1')")
+            w.commit()                                                    # запись лежит только в -wal
+            db = DB(os.path.join(d, "cloud.db"), 16, os.path.join(d, "state.db"), os.path.join(d, "events.db"), legacy=old)
+            self.assertEqual(db.meta_get("tail"), "1")
+            rd.close()
+            w.close()
 
     def test_second_start_does_not_repeat(self):
         with tempfile.TemporaryDirectory() as d:
@@ -183,3 +197,7 @@ class TestSeparateLocks(unittest.TestCase):
             with db._op("busy", "st"):
                 r = db.q("SELECT COUNT(*) c FROM nodes n JOIN local l ON l.path=n.path")
             self.assertEqual(r[0]["c"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

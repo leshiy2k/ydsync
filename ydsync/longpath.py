@@ -22,9 +22,12 @@ def ext(p, mod=None):
     mod = mod or os.path
     if hasattr(p, "__fspath__"):
         p = os.fspath(p)
-    if not isinstance(p, str) or len(p) < LIMIT - 60 or p.startswith(("\\\\?\\", "\\\\.\\")):
+    if not isinstance(p, str) or p.startswith(("\\\\?\\", "\\\\.\\")):
         return p
-    a = p if (p[1:2] == ":" and p[2:3] in ("\\", "/")) or p.startswith("\\\\") else mod.abspath(p)
+    absolute = (p[1:2] == ":" and p[2:3] in ("\\", "/")) or p.startswith("\\\\")
+    if absolute and len(p) < LIMIT - 60:        # у относительного пути длина после abspath заранее неизвестна
+        return p
+    a = p if absolute else mod.abspath(p)
     a = mod.normpath(a)
     if len(a) < LIMIT:
         return p
