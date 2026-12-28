@@ -34,7 +34,7 @@ do_start() {
     first_run
     chmod 755 "$QPKG_ROOT/bin/ydsync-run" "$QPKG_ROOT/python/bin/"* 2>/dev/null
     cd "$DATA" || exit 1
-    # nohup в QTS нет (busybox без него): отсоединяемся сами, игнорируя HUP; exec оставляет в $! pid самого ydsync-run
+    # nohup в QTS нет (в busybox его нет): отсоединяемся сами, игнорируя HUP; exec оставляет в $! pid самого ydsync-run
     ( trap '' HUP; YDSYNC_DATA="$DATA" exec "$QPKG_ROOT/bin/ydsync-run" daemon >> "$OUT" 2>&1 < /dev/null ) &
     echo $! > "$PID"
 }
