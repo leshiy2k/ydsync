@@ -571,6 +571,23 @@ class TestDirStatsNoLock(TestWeb):
         self.app._dbusy.discard("/a")
 
 
+class TestBigJsonBody(TestWeb):
+    def test_body_over_64k_is_not_truncated(self):
+        """Запрос с тысячами путей (>64 КБ) читается целиком, а не обрезается."""
+        paths = ["/x/%s/file%d.txt" % ("d" * 80, i) for i in range(2000)]      # около 200 КБ
+        self.post("/api/up_delete_act", {"paths": paths, "action": "restore"})      # раньше: HTTP 400 «Unterminated string»
+
+    def test_body_over_limit_gets_413(self):
+        old, web.JSON_MAX = web.JSON_MAX, 1000
+        try:
+            req = urllib.request.Request(self.url + "/api/select", b"x" * 2000, method="POST", headers={"X-YD": "1"})
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req)
+            self.assertEqual(cm.exception.code, 413)
+        finally:
+            web.JSON_MAX = old
+
+
 class TestWebHistorySearchTrash(TestWeb):
     def test_history_search_index_trash(self):
         self.post("/api/select", {"path": "/a", "selected": True})

@@ -96,6 +96,9 @@ class LogRing(logging.Handler):
         return src[-n:]
 
 
+JSON_MAX = 32 << 20                   # предел тела JSON-запроса (списки путей на сотни тысяч строк)
+
+
 class App:
     CACHE_TTL = 300
     TOTALS_TTL = 30
@@ -1798,7 +1801,12 @@ def make_handler(app, user, password):
                 if path == "/api/tls_upload":
                     qs = parse_qs(urlparse(self.path).query)
                     return self._send(200, app.tls_upload(qs.get("kind", [""])[0], self.rfile.read(min(n, app.TLS_MAX + 1))))
-                body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
+                if n > JSON_MAX:
+                    self.rfile.read(min(n, 1 << 20))
+                    return self._send(413, {"error": "запрос слишком большой (%d МБ): выбери меньше строк" % (n >> 20)})
+                # весь запрос целиком: списки на тысячи путей (одинаковые файлы, выгрузка, удаление) раньше обрезались на 64 КБ
+                # и падали с «Unterminated string»
+                body = json.loads(self.rfile.read(n) or b"{}")
                 if path == "/api/select":
                     app.select(body["path"], body["selected"])
                 elif path == "/api/namecol_act":
