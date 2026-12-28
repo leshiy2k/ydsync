@@ -93,7 +93,8 @@ def pick_asset(assets, kind):
 
 def _get(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": "ydsync/" + __version__, "Accept": "application/vnd.github+json"})
-    return urllib.request.urlopen(req, timeout=timeout)
+    from .tls import github_context
+    return urllib.request.urlopen(req, timeout=timeout, context=github_context())
 
 
 class Updater:
