@@ -7,7 +7,7 @@ import threading
 import time
 
 from . import names as _names
-from .enghelp import GIB, DiskFull, fs_name, log, md5_file, parse_ts  # noqa: F401 (реэкспорт)
+from .enghelp import GIB, REMOTE_TEMP, DiskFull, fs_name, log, md5_file, parse_ts  # noqa: F401 (реэкспорт)
 from .engine_rules import RulesMixin
 from .engine_prio import PriorityMixin
 from .engine_places import PlacesMixin
@@ -20,9 +20,6 @@ from .engine_run import RunMixin
 from .uploader import Uploader
 
 
-# временные файлы других клиентов, которые остаются в облаке при оборванной закачке (родной клиент пишет `имя.filepart`):
-# Яндекс считает их готовыми файлами, но содержимое неполное, поэтому не скачиваем (бывают десятки гигабайт)
-REMOTE_TEMP = (".filepart",)
 
 class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, TrashMixin, ScanMixin, DownloadMixin, RunMixin):
     def __init__(self, cfg, db, api, sel, dry=False):

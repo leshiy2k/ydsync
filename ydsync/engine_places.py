@@ -6,7 +6,7 @@ import shutil
 import time
 
 from . import names as _names
-from .enghelp import log
+from .enghelp import REMOTE_TEMP, log
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -126,7 +126,7 @@ class PlacesMixin(_Base):
             st = os.stat(lp)                       # оставленный файл не должен вернуться в облако выгрузкой
             self.db.noup_put(p, st.st_size, st.st_mtime)
         if os.path.lexists(lp) and policy != "keep":
-            if policy == "archive":
+            if policy == "archive" and not p.lower().endswith(REMOTE_TEMP):
                 day = datetime.date.today().isoformat()
                 dest = os.path.join(self.archive_root, day, *[_names.sanitize_win(x) if self.fs_win else x
                                                               for x in p.split("/") if x])

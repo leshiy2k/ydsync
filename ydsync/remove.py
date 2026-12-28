@@ -6,6 +6,7 @@ import shutil
 import time
 
 from .db import sub_range
+from .enghelp import REMOTE_TEMP
 
 log = logging.getLogger("ydsync")
 
@@ -29,6 +30,11 @@ def remove(eng, paths):
         if twin:
             eng.db.local_del(p)                    # файл на диске нужен оставшейся записи облака (имя отличается регистром)
             eng.adopt_twin_name(twin)
+        elif os.path.lexists(lp) and p.lower().endswith(REMOTE_TEMP):
+            try:
+                os.remove(lp)                      # недокачанный .filepart в архиве не нужен
+            except OSError as e:
+                r["msg"] = "в облаке удалено, на NAS не удалось: %s" % e
         elif os.path.lexists(lp):
             dest = os.path.join(eng.archive_root, datetime.date.today().isoformat(), *[x for x in p.split("/") if x])
             if os.path.lexists(dest):

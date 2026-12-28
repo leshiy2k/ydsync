@@ -2286,6 +2286,15 @@ class TestArchiveIndex(Up):
         archive.mark_dirty(self.eng, os.path.join(ar, "2026-12-18", "docs"))
         self.assertEqual([i["name"] for i in archive.list_dir(self.eng, "2026-12-18/docs")["items"]], ["b.txt"])
 
+    def test_filepart_is_deleted_not_archived(self):
+        lp = self.eng.local_path("/a/big.bin.filepart")
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        with open(lp, "wb") as f:
+            f.write(b"half")
+        self.eng.dispose_local("/a/big.bin.filepart", "archive", "тест")
+        self.assertFalse(os.path.lexists(lp))
+        self.assertEqual([x for x in os.listdir(self.eng.archive_root) if not x.startswith(".")], [])
+
     def test_dispose_to_archive_and_purge_update_index(self):
         from ydsync import archive
         self.eng.dispose_local("/a/x.txt", "archive", "тест")
