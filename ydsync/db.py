@@ -405,8 +405,25 @@ class DB:
             log.exception("копия файла состояния не создана")
             return None
 
+    def check_state(self) -> bool:
+        """Быстрая проверка целостности файла состояния (его нельзя восстановить обходом облака): результат в лог."""
+        try:
+            conn = sqlite3.connect("file:%s?mode=ro" % self.state_path, uri=True, timeout=60)
+            try:
+                res = [r[0] for r in conn.execute("PRAGMA quick_check")]
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            res = [str(e)]
+        if res == ["ok"]:
+            return True
+        log.error("файл состояния %s повреждён (%s). Копии лежат в %s", self.state_path, "; ".join(res[:3]),
+                  os.path.join(os.path.dirname(self.state_path), "backup"))
+        return False
+
     def _backup_loop(self):
         time.sleep(300)
+        self.check_state()
         while True:
             self.backup_state()
             time.sleep(6 * 3600)

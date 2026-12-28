@@ -86,6 +86,8 @@ DEFAULTS = {
     "update_portainer_url": "",       # Docker, Portainer CE: адрес Portainer (https://nas:9443), токен доступа и имя стека
     "update_portainer_token": "",
     "update_portainer_stack": "ydsync",
+    "web_max_connections": 128,        # одновременных соединений с веб-интерфейсом (поток на каждое)
+    "web_require_tls": False,          # не открывать веб-интерфейс в сеть без HTTPS (останется только 127.0.0.1)
     "update_portainer_insecure": True,  # не проверять сертификат Portainer (у него обычно самоподписанный)
     "win_long_paths": True,           # Windows: пути длиннее 259 знаков открывать с префиксом \\?\ (без правки реестра)
     "fs_names": "auto",               # имена на устройстве: auto (Windows/macOS: без учёта регистра), on, off
@@ -276,6 +278,8 @@ EDITABLE = [
     ("web_tls_cert", "str", "HTTPS: файл сертификата (PEM)", True,
      "Пусто: веб-интерфейс по http. В Docker путь внутри контейнера, например /config/tls/nas.crt. Нужен и файл ключа."),
     ("web_tls_key", "str", "HTTPS: файл закрытого ключа (PEM)", True, "Например /config/tls/nas.key. Права на файл: только владелец."),
+    ("web_require_tls", "bool", "Не открывать веб-интерфейс в сеть без HTTPS", False,
+     "Включено: если HTTPS не настроен или не загрузился, веб-интерфейс слушает только 127.0.0.1. Меняется после перезапуска демона."),
 ]
 
 

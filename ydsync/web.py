@@ -1105,7 +1105,7 @@ class App:
         ("Обновление через Portainer (Docker)", ("update_portainer_url", "update_portainer_token", "update_portainer_stack",
                                                  "update_portainer_ca", "update_portainer_insecure", "update_webhook")),
         ("Веб-интерфейс", ("web_host", "web_port", "web_user", "web_password")),
-        ("Веб-интерфейс: HTTPS", ("web_tls_cert", "web_tls_key")),
+        ("Веб-интерфейс: HTTPS", ("web_tls_cert", "web_tls_key", "web_require_tls")),
     )
 
     NO_CYCLE_SETTINGS = frozenset(k for g, keys in SETTING_GROUPS
@@ -1623,6 +1623,7 @@ def make_handler(app, user, password):
 
     class H(BaseHTTPRequestHandler):
         server_version = "ydsync"
+        timeout = 120            # без этого медленный или «зависший» клиент держит поток бесконечно (таймаут на каждую операцию чтения и записи)
 
         def log_message(self, *a):
             pass
@@ -2067,7 +2068,34 @@ def make_handler(app, user, password):
     return H
 
 
-class _TlsServer(ThreadingHTTPServer):
+class _Limited(ThreadingHTTPServer):
+    """Не больше max_conn одновременных соединений (поток на соединение): остальные ждут до 5 с, потом получают 503."""
+    max_conn = 128
+    queue_wait = 5.0
+
+    def process_request(self, request, client_address):
+        slots = self.__dict__.setdefault("_slots", threading.BoundedSemaphore(int(self.max_conn)))
+        if not slots.acquire(timeout=self.queue_wait):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.__dict__["_slots"].release()
+
+
+class _TlsServer(_Limited):
     """HTTPS: рукопожатие делается в потоке запроса (медленный или битый клиент не задерживает приём остальных)."""
     ctx: Any = None
 
@@ -2139,16 +2167,24 @@ def start(cfg, eng, db, sel, api):
     pw = cfg["web_password"]
     if host not in ("127.0.0.1", "localhost", "::1") and not pw:
         log.warning("веб-интерфейс открыт в сеть (%s) без пароля: задай web_password в config.toml", host)
-    scheme, cls, ctx = "http", ThreadingHTTPServer, None
+    scheme, cls, ctx = "http", _Limited, None
     try:
         ctx = _tls_context(cfg)
     except (OSError, ssl.SSLError, ValueError) as e:
         # без HTTPS пароль пошёл бы открытым текстом: в сеть не открываемся, остаётся только эта машина
         log.error("HTTPS не включён (%s): веб-интерфейс только на 127.0.0.1 по http", e)
         host = "127.0.0.1"
+    if not ctx and host not in ("127.0.0.1", "localhost", "::1"):
+        if cfg.get("web_require_tls"):
+            log.error("web_require_tls: HTTPS не настроен, веб-интерфейс только на 127.0.0.1 (сетевой http запрещён настройкой)")
+            host = "127.0.0.1"
+        else:
+            log.warning("веб-интерфейс в сети (%s) по http: пароль идёт открытым текстом. Настрой HTTPS (web_tls_cert, web_tls_key) "
+                        "или включи web_require_tls", host)
     if ctx:
         scheme, cls = "https", _TlsServer
     srv = cls((host, port), make_handler(app, cfg["web_user"], pw))
+    srv.max_conn = int(cfg.get("web_max_connections") or 128)
     if ctx:
         setattr(srv, "ctx", ctx)
     srv.daemon_threads = True

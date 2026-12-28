@@ -97,6 +97,21 @@ def _get(url, timeout=30):
     return urllib.request.urlopen(req, timeout=timeout, context=github_context())
 
 
+def _member_safe(dest, n, m):
+    """Элемент пакета не должен писать за пределы dest: ни через свою ссылку, ни через ссылку-родителя, уже распакованную ранее."""
+    if m.issym():
+        tgt = os.path.normpath(os.path.join(os.path.dirname(n), m.linkname))
+        if os.path.isabs(m.linkname) or tgt.startswith("..") or os.path.isabs(tgt):
+            return False
+    cur = os.path.realpath(dest)
+    parent = os.path.dirname(n)
+    for x in [p for p in parent.split(os.sep) if p and p != "."]:
+        cur = os.path.join(cur, x)
+        if os.path.islink(cur):
+            return False
+    return True
+
+
 class Updater:
     def __init__(self, cfg, db, restart=None):
         self.cfg, self.db = cfg, db
@@ -296,7 +311,10 @@ class Updater:
                 done += len(chunk)
                 self.busy = "скачиваю %s: %d%%" % (asset["name"], done * 100 // total) if total else "скачиваю " + asset["name"]
         dig = str(asset.get("digest") or "")
-        if dig.startswith("sha256:") and dig[7:].lower() != h.hexdigest():
+        if not dig.startswith("sha256:"):
+            os.remove(dest)
+            raise RuntimeError("у файла обновления нет контрольной суммы SHA-256: не устанавливаю")
+        if dig[7:].lower() != h.hexdigest():
             os.remove(dest)
             raise RuntimeError("контрольная сумма не совпала")
         if total and done != total:
@@ -347,6 +365,9 @@ class Updater:
                         for m in t:
                             n = os.path.normpath(m.name)
                             if n.startswith(("/", "..")) or not (m.isreg() or m.isdir() or m.issym()):
+                                continue
+                            if not _member_safe(dest, n, m):
+                                log.warning("пакет: элемент %r пропущен (путь или ссылка выходят за каталог пакета)", m.name)
                                 continue
                             m.uid = m.gid = 0
                             m.uname = m.gname = ""

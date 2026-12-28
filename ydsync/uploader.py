@@ -1058,7 +1058,7 @@ class Uploader:
                 raise RuntimeError("после выгрузки не сошёлся md5: " + p)
             eng.db.node_put_now((p, posixpath.dirname(p) or "/", "file", meta["md5"], meta.get("size"), meta.get("modified")))
             st2 = os.stat(lp)
-            if st2.st_size == size and st2.st_mtime == st.st_mtime:
+            if st2.st_size == size and st2.st_mtime_ns == st.st_mtime_ns and getattr(st2, "st_ino", 0) == getattr(st, "st_ino", 0):
                 from .engine import parse_ts
                 ts = parse_ts(meta.get("modified"))
                 if ts:

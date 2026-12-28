@@ -19,6 +19,13 @@ def safe_abs(eng, rel):
     ap = os.path.join(root, *parts)
     if ap != root and not ap.startswith(root + os.sep):
         raise ValueError("путь вне архива: %r" % rel)
+    cur = root
+    for x in parts[:-1]:                       # ссылка в середине пути увела бы удаление и восстановление за пределы архива
+        cur = os.path.join(cur, x)
+        if os.path.islink(cur):
+            raise ValueError("в пути архива символическая ссылка: %r" % rel)
+    if parts and os.path.islink(ap) and os.path.isdir(ap):      # ссылка на каталог: просмотр и удаление пошли бы за пределы архива
+        raise ValueError("в архиве символическая ссылка на каталог: %r" % rel)
     return ap, parts
 
 

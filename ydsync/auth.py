@@ -4,6 +4,7 @@
 Токены лежат в <state_dir>/oauth.json с правами 600. Если входа через oauth.json не было,
 используется старый файл token_file."""
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -53,6 +54,7 @@ class TokenStore:
         self.default_client_secret = str(cfg.get("oauth_client_secret", "") or "") or built
         self.use_secret = bool(cfg.get("oauth_use_secret", True))
         self.lock = threading.RLock()
+        self._refresh_lock = threading.Lock()       # одно обновление токена за раз: потоки с 401 не гонят его параллельно
         self._mtime = None
         self.d = {}
         self._last_refresh_try = 0.0
@@ -75,11 +77,16 @@ class TokenStore:
 
     def _write(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        tmp = self.path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path)
+        tmp = "%s.%d.%d.tmp" % (self.path, os.getpid(), threading.get_ident())     # у каждого процесса и потока свой временный файл
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.d, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.exists(tmp):
+                with contextlib.suppress(OSError):
+                    os.remove(tmp)
         self._mtime = os.stat(self.path).st_mtime_ns
 
     # ---------- состояние ----------
@@ -273,15 +280,19 @@ class TokenStore:
         self._save_token(js)
         return True, "%s: обновлено, новый срок %s сек" % (how, js.get("expires_in", "?"))
 
-    def try_refresh(self):
-        """Не чаще раза в минуту; True, если токен обновлён."""
-        if time.time() - self._last_refresh_try < 60:
-            return False
-        self._last_refresh_try = time.time()
-        try:
-            return self.refresh()
-        except AuthError:
-            return False
+    def try_refresh(self, used=None):
+        """Не чаще раза в минуту; True, если токен обновлён. used: токен, с которым получили 401: если он уже сменился,
+        другой поток обновил его только что, и повторять не нужно."""
+        with self._refresh_lock:
+            if used and self.token() != used:
+                return True
+            if time.time() - self._last_refresh_try < 60:
+                return False
+            self._last_refresh_try = time.time()
+            try:
+                return self.refresh()
+            except AuthError:
+                return False
 
     def maybe_refresh(self):
         with self.lock:

@@ -177,7 +177,8 @@ class TestUpdater(unittest.TestCase):
 
     def test_deb_install_failure_gives_manual_command(self):
         u = self.mk()
-        u.state.update(latest="9.9.9", asset={"name": "p.deb", "browser_download_url": "u", "size": 3})
+        u.state.update(latest="9.9.9", asset={"name": "p.deb", "browser_download_url": "u", "size": 3,
+                                              "digest": "sha256:" + hashlib.sha256(b"abc").hexdigest()})
         fake = mock.Mock(returncode=126, stderr="Error executing command as another user: Not authorized", stdout="")
         with mock.patch.object(U, "_get", lambda *a, **k: Resp(b"abc")), mock.patch.object(U.shutil, "which", lambda n: "/usr/bin/" + n), \
                 mock.patch.object(U.subprocess, "run", return_value=fake):

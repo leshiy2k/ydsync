@@ -133,7 +133,7 @@ class Api:
                 last = "HTTP %d" % e.code
                 if e.code == 404:
                     raise NotFound(url)
-                if e.code == 401 and self.store.try_refresh():
+                if e.code == 401 and self.store.try_refresh(req.get_header("Authorization", "")[6:]):
                     continue
                 desc = ""
                 try:
@@ -169,9 +169,10 @@ class Api:
                 time.sleep(wait + random.random())
         raise ApiError("не удалось выполнить запрос после повторов; последняя ошибка: " + last)
 
-    def _call(self, method, url, tolerate=()):
+    def _call(self, method, url, tolerate=(), retried=None):
         """Запрос с изменением состояния (PUT/DELETE/GET с кодами 409 и т.п.). Возвращает (код, json).
-        Повторы только на 429/5xx/сети; коды из tolerate возвращаются как есть."""
+        Повторы только на 429/5xx/сети; коды из tolerate возвращаются как есть.
+        retried: список; в него добавляется элемент, если запрос повторялся после неясного исхода (сеть, 5xx): первая попытка могла пройти."""
         for attempt in range(6):
             self.limiter.acquire()
             req = urllib.request.Request(url, method=method, headers={"Authorization": "OAuth " + self.token})
@@ -187,7 +188,7 @@ class Api:
                         return e.code, json.loads(e.read() or b"{}")
                     except ValueError:
                         return e.code, {}
-                if e.code == 401 and self.store.try_refresh():
+                if e.code == 401 and self.store.try_refresh(req.get_header("Authorization", "")[6:]):
                     continue
                 if e.code in (401, 403):
                     raise ApiError("HTTP %d: токен недействителен или нет права записи на Диск "
@@ -205,11 +206,15 @@ class Api:
                 elif e.code >= 500:
                     self.stats["5xx"] += 1
                     self._tallyerr("5xx", url)
+                    if retried is not None:
+                        retried.append(e.code)
                 else:
                     raise ApiError("HTTP %d: %s" % (e.code, url.split("?")[0]), e.code)
             except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
                 self.stats["net"] += 1
                 self._tallyerr("сеть " + type(e).__name__, url)
+                if retried is not None:
+                    retried.append(type(e).__name__)
             if attempt < 5:
                 time.sleep(wait + random.random())
         raise ApiError("не удалось выполнить запрос после повторов")
@@ -249,7 +254,15 @@ class Api:
 
     def _transfer(self, what, src, dst):
         q = urllib.parse.urlencode({"from": "disk:" + src, "path": "disk:" + dst, "overwrite": "false"})
-        code, js = self._call("POST", self.base + "/resources/" + what + "?" + q, tolerate=(409,))
+        retried: list = []
+        code, js = self._call("POST", self.base + "/resources/" + what + "?" + q, tolerate=(409, 404), retried=retried)
+        if code in (404, 409) and retried:
+            # ответ на первую попытку потерялся, а повтор упёрся в уже сделанное: сверяем фактическое состояние облака
+            if self.meta(dst) is not None and (what == "copy" or self.meta(src) is None):
+                log.info("%s %s -> %s: первая попытка прошла, ответ потерялся", what, src, dst)
+                return
+        if code == 404:
+            raise ApiError("HTTP 404: %s (источник не найден)" % src, 404)
         if code == 409:
             raise ApiError("%s: назначение уже существует или родитель не найден (%s)" % (dst, (js or {}).get("description", "")))
         self._op_wait(js)
