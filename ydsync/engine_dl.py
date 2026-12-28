@@ -1,5 +1,6 @@
 """Engine: скачивание: очередь, потоки, повторы неудавшихся, сверка с диском."""
 import concurrent.futures as cf
+import errno
 import hashlib
 import os
 import posixpath
@@ -344,6 +345,9 @@ class DownloadMixin(_Base):
                 log.info("скачивание прервано остановкой демона, продолжу с этого места: %s", p)
                 return False
             except (urllib.error.URLError, OSError, TimeoutError) as e:
+                if getattr(e, "errno", None) in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                    # диск заполнился во время записи: повторы бессмысленны, недокачанное остаётся для продолжения
+                    raise DiskFull("нет места на диске при скачивании: " + p)
                 log.warning("загрузка %s: %s (попытка %d)", p, e, attempt + 1)
                 time.sleep(2 ** attempt)
                 continue

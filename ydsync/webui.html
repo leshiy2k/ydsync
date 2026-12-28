@@ -143,7 +143,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
   <div class="act"><a id="actlink" style="cursor:pointer;color:var(--acc)"></a></div>
   <div id="actlist" style="display:none"></div>
 </header>
-<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="dupes">Дубли</button><button data-t="links">Ссылки</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
+<nav class="tabs"><button class="on" data-t="tree">Папки</button><button data-t="empty">Пустые папки</button><button data-t="dupes">Дубли</button><button data-t="links">Ссылки</button><button data-t="trash">Корзина</button><button data-t="arch">Архив</button><button data-t="mon">Мониторинг</button><button data-t="log">Журнал</button><button data-t="acc">Аккаунт</button><button data-t="set">Настройки</button></nav>
 <main>
   <div id="banners" style="max-height:35vh;overflow-y:auto"></div>
   <section id="tab-tree">
@@ -232,6 +232,12 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
         <div class="xstatus" id="arstatus"></div>
       </div>
     </div></div></section>
+  <section id="tab-mon" style="display:none"><div class="pane" style="padding:8px 0">
+    <div class="xtool"><label class="meta">Период <select id="mnSpan"><option value="60">1 час</option><option value="360">6 часов</option><option value="1440" selected>24 часа</option></select></label><button id="mnReload">Обновить</button><span class="meta" id="mnMsg"></span></div>
+    <div id="mnCards" style="display:flex;gap:8px;flex-wrap:wrap;flex:none;margin:6px 0"></div>
+    <div class="list" style="flex:none;padding:6px 10px;margin-bottom:8px"><div class="meta" style="margin-bottom:2px">Скорость, МБ/с: <b style="color:var(--acc)">скачивание</b>, <b style="color:var(--ok)">выгрузка</b>. История только с запуска демона.</div><canvas id="mnChart" height="130" style="width:100%;height:130px;display:block"></canvas></div>
+    <div id="mnList" class="list scroll" style="padding:6px 12px"></div>
+  </div></section>
   <section id="tab-log" style="display:none">
     <div class="xtool">
       <select id="lgLevel"><option value="all">Все записи</option><option value="warning">Предупреждения и ошибки</option><option value="error">Только ошибки</option></select>
@@ -1926,6 +1932,70 @@ async function loadLog() {
   $("lgInfo").textContent = "показано " + j.lines.length + ", в памяти " + j.total + ", из них предупреждений и ошибок " + j.errors;
   if (atEnd) b.scrollTop = b.scrollHeight;
 }
+// ---------- мониторинг ----------
+let monTimer = null;
+const esc = x => String(x).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+const monDur = s => s >= 3600 ? Math.round(s / 3600) + " ч" : s >= 60 ? Math.round(s / 60) + " мин" : Math.round(s) + " с";
+function monCard(t, v, cls) {
+  return '<div class="list" style="padding:6px 12px;min-width:150px"><div class="meta">' + t + '</div><div style="font-weight:650;font-size:17px" class="' + (cls || "") + '">' + v + '</div></div>';
+}
+function monChart(samples) {
+  const cv = $("mnChart"), w = cv.clientWidth, h = 130, dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  const st = getComputedStyle(document.documentElement), col = n => st.getPropertyValue(n).trim();
+  g.font = "11px system-ui"; g.fillStyle = col("--mut"); g.strokeStyle = col("--line");
+  if (samples.length < 2) { g.fillText("Данных пока мало: замер раз в минуту.", 8, 20); return; }
+  let mx = 0.1e6;
+  for (const s of samples) mx = Math.max(mx, s.dl, s.up);
+  const L = 38, B = 16, W = w - L - 6, H = h - B - 6, t0 = samples[0].t, t1 = samples[samples.length - 1].t, X = t => L + (t - t0) / Math.max(1, t1 - t0) * W, Y = v => 4 + H - v / mx * H;
+  g.beginPath(); g.moveTo(L, 4); g.lineTo(L, 4 + H); g.lineTo(L + W, 4 + H); g.stroke();
+  g.fillText((mx / 1e6).toFixed(mx >= 1e7 ? 0 : 1), 2, 12); g.fillText("0", 28, 4 + H);
+  g.fillText(new Date(t0 * 1000).toTimeString().slice(0, 5), L, h - 3); g.fillText(new Date(t1 * 1000).toTimeString().slice(0, 5), L + W - 28, h - 3);
+  for (const [k, c] of [["dl", "--acc"], ["up", "--ok"]]) {
+    g.strokeStyle = col(c); g.lineWidth = 1.6; g.beginPath();
+    samples.forEach((s, i) => { const x = X(s.t), y = Y(s[k]); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+}
+async function loadMon() {
+  clearTimeout(monTimer);
+  if (tab !== "mon") return;
+  let j, s;
+  try { [j, s] = await Promise.all([api("/api/monitor"), api("/api/status")]); } catch (e) { $("mnMsg").textContent = "нет связи с демоном"; monTimer = setTimeout(loadMon, 10000); return; }
+  $("mnMsg").textContent = "";
+  const span = +$("mnSpan").value, from = Date.now() / 1000 - span * 60, sm = j.samples.filter(x => x.t >= from);
+  const avg = k => sm.length ? sm.reduce((a, x) => a + x[k], 0) / sm.length : 0, last = sm.length ? sm[sm.length - 1] : null;
+  const minFree = j.disk.items.length ? Math.min(...j.disk.items.map(d => d.free)) : null;
+  const lf = j.scan.last_full, age = lf ? Date.now() / 1000 - lf : null;
+  const due = age !== null && j.scan.every_h && age > j.scan.every_h * 3600 * 1.5;
+  const cards = [
+    monCard("Скачивание сейчас", fmt(s.speed_bps) + "/с"), monCard("Скачивание, среднее", fmt(avg("dl")) + "/с"),
+    monCard("Выгрузка, среднее", fmt(avg("up")) + "/с"),
+    monCard("В очереди на скачивание", s.queue.files + " файлов, " + fmt(s.queue.bytes)),
+    monCard("В очереди на выгрузку", s.upload.enabled ? String(s.upload.pending) : "выключена"),
+    monCard("Свободно (минимум по разделам)", minFree === null ? "—" : fmt(minFree), minFree !== null && minFree < j.disk.min_free ? "bad" : ""),
+    monCard("Не скачались (❌)", String(j.failed), j.failed ? "bad" : ""),
+    monCard("Полный обход", lf ? monDur(age) + " назад" : "ещё не было", due ? "bad" : ""),
+    monCard("Запросы к API: 429 / 5xx / сеть", j.api["429"] + " / " + j.api["5xx"] + " / " + j.api.net),
+  ];
+  $("mnCards").innerHTML = cards.join("");
+  monChart(sm);
+  const rows = [];
+  rows.push("<h4 style='margin:4px 0'>Разделы</h4>");
+  for (const d of j.disk.items) rows.push('<div class="hrow" style="grid-template-columns:minmax(0,1fr) 220px"><div class="p" title="' + esc(d.path) + '">' + esc(d.path) + " (" + d.roles.join(", ") + ")</div><div>свободно " + fmt(d.free) + " из " + fmt(d.total) + "</div></div>");
+  rows.push("<h4 style='margin:10px 0 4px'>Ошибки и предупреждения по дням (с запуска демона)</h4>");
+  if (!j.errors_by_day.length) rows.push('<div class="meta">Нет.</div>');
+  for (const d of j.errors_by_day) rows.push('<div class="hrow" style="grid-template-columns:120px 1fr"><div>' + d.day + "</div><div>ошибок " + d.err + ", предупреждений " + d.warn + "</div></div>");
+  rows.push("<h4 style='margin:10px 0 4px'>Базы данных</h4>");
+  for (const f of j.db) rows.push('<div class="hrow" style="grid-template-columns:120px 1fr"><div>' + f.name + "</div><div>файл " + fmt(f.size) + ", журнал WAL " + fmt(f.wal) + "</div></div>");
+  rows.push("<h4 style='margin:10px 0 4px'>Обход облака</h4>");
+  rows.push('<div class="meta">Последний полный обход: ' + (lf ? new Date(lf * 1000).toLocaleString() : "ещё не было") + "; период " + j.scan.every_h + " ч; сейчас: " + esc(j.scan.phase || "") + ", папок пройдено " + j.scan.dirs_done + ", файлов " + j.scan.scan_files + ".</div>");
+  $("mnList").innerHTML = rows.join("");
+  monTimer = setTimeout(loadMon, 15000);
+}
+$("mnReload").addEventListener("click", loadMon);
+$("mnSpan").addEventListener("change", loadMon);
 let lgTimer = null;
 function lgChanged() { clearTimeout(lgTimer); lgTimer = setTimeout(() => loadLog().then(() => { $("logbox").scrollTop = 1e9; }), 300); }
 for (const id of ["lgLevel", "lgQuiet", "lgN"]) $(id).addEventListener("change", lgChanged);
@@ -1941,6 +2011,8 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("cl
   document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("on", x === b));
   $("tab-tree").style.display = tab === "tree" ? "" : "none";
   $("tab-log").style.display = tab === "log" ? "" : "none";
+  $("tab-mon").style.display = tab === "mon" ? "" : "none";
+  if (tab === "mon") loadMon();
   $("tab-set").style.display = tab === "set" ? "" : "none";
   $("tab-empty").style.display = tab === "empty" ? "" : "none";
   $("tab-dupes").style.display = tab === "dupes" ? "" : "none";

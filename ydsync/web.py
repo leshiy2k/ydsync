@@ -3,6 +3,7 @@
 Страница (webui.html) ходит в JSON API:
   GET  /api/tree?path=/папка     содержимое папки с состоянием выбора/закрепления/скачивания
   GET  /api/status               состояние демона, скорость, итоги
+  GET  /api/monitor              история скорости и очередей, ошибки по дням, размеры баз
   GET  /api/log                  строки журнала (?n=, level=all|warning|error, q=текст, quiet=1)
   POST /api/select  {path, selected}   поставить/снять синхронизацию (как галочка в клиенте Windows)
   POST /api/pin     {path, pinned}     закрепить («всегда скачано») / снять закрепление
@@ -41,6 +42,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from .updater import Updater
+from .monitor import Monitor
 from . import config as cfgmod
 from . import autostart
 from . import mover
@@ -128,6 +130,7 @@ class App:
         # автообновление не перебивает перенос папки зеркала
         self.upd.auto_guard = lambda: not (self.eng.move_state and self.eng.move_state.get("state") == "running")
         self.config_path = cfg.get("_path") or cfgmod.default_config_path()
+        self.mon = Monitor(self)
 
     # ---------- содержимое папки ----------
     def listing(self, path):
@@ -1757,6 +1760,8 @@ def make_handler(app, user, password):
                     return self._send(200, app.index_info())
                 if u.path == "/api/status":
                     return self._send(200, app.status())
+                if u.path == "/api/monitor":
+                    return self._send(200, app.mon.view())
                 if u.path == "/api/settings":
                     return self._send(200, app.settings())
                 if u.path == "/api/jobs":
@@ -2163,6 +2168,7 @@ def _tls_context(cfg):
 def start(cfg, eng, db, sel, api):
     sys.setswitchinterval(0.001)       # меньше ожидание GIL у потоков, которых много и которые часто засыпают на вводе-выводе
     app = App(cfg, eng, db, sel, api)
+    app.mon.start()
     host, port = cfg["web_host"], int(cfg["web_port"])
     pw = cfg["web_password"]
     if host not in ("127.0.0.1", "localhost", "::1") and not pw:
