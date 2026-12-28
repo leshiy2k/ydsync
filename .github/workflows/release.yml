@@ -218,6 +218,7 @@ jobs:
         with:
           files: release-files/*
           generate_release_notes: true
+          make_latest: legacy          # «Latest» по дате и версии: перезапуск старого тега не делает его последним
 
   pages:
     needs: build
