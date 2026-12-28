@@ -56,3 +56,12 @@ class TestInitScript(unittest.TestCase):
         s = open(os.path.join(here, "packaging", "qnap", "ydsync.sh"), encoding="utf-8").read()
         code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("#"))
         self.assertNotIn("nohup", code)
+
+    def test_password_not_generated_with_od(self):
+        """Пароль веб-интерфейса на QTS получался пустым (там нет od): генерация только через tr и head, пустой пароль в старом конфиге заменяется."""
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s = open(os.path.join(here, "packaging", "qnap", "ydsync.sh"), encoding="utf-8").read()
+        code = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn(" od ", code)
+        self.assertIn('^web_password = ""', code)

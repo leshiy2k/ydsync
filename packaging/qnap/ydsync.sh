@@ -11,11 +11,15 @@ PORT=18384
 
 running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
 
+newpw() { tr -dc 'a-f0-9' < /dev/urandom | head -c 16; }       # od и подобного на QTS может не быть: хватает tr и head
+
 first_run() {
     mkdir -p "$DATA/config"
-    [ -f "$DATA/config/config.toml" ] && return 0
-    PW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-16)
-    cat > "$DATA/config/config.toml" <<EOC
+    CFG="$DATA/config/config.toml"
+    if [ ! -f "$CFG" ]; then
+        PW=$(newpw)
+        [ ${#PW} -ge 12 ] || { echo "не удалось создать пароль веб-интерфейса, запуск отменён" >> "$OUT"; return 1; }
+        cat > "$CFG" <<EOC
 # ydsync на QNAP. Меняй папки здесь или во вкладке «Настройки» веб-интерфейса, потом перезапусти приложение.
 state_dir = "$DATA/config"
 token_file = "$DATA/config/token"
@@ -26,12 +30,20 @@ web_port = $PORT
 web_user = "admin"
 web_password = "$PW"
 EOC
-    chmod 600 "$DATA/config/config.toml"
+        chmod 600 "$CFG"
+        return 0
+    fi
+    # конфиг от версии 0.45.3 мог остаться с пустым паролем: задаю новый, остальное не трогаю
+    if grep -q '^web_password = ""' "$CFG"; then
+        PW=$(newpw)
+        [ ${#PW} -ge 12 ] || { echo "не удалось создать пароль веб-интерфейса, запуск отменён" >> "$OUT"; return 1; }
+        sed "s/^web_password = \"\"/web_password = \"$PW\"/" "$CFG" > "$CFG.new" && mv "$CFG.new" "$CFG" && chmod 600 "$CFG"
+    fi
 }
 
 do_start() {
     running && return 0
-    first_run
+    first_run || return 1
     chmod 755 "$QPKG_ROOT/bin/ydsync-run" "$QPKG_ROOT/python/bin/"* 2>/dev/null
     cd "$DATA" || exit 1
     # nohup в QTS нет (в busybox его нет): отсоединяемся сами, игнорируя HUP; exec оставляет в $! pid самого ydsync-run
