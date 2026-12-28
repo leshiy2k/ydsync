@@ -11,7 +11,7 @@ PORT=18384
 
 running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
 
-newpw() { tr -dc 'a-f0-9' < /dev/urandom | head -c 16; }       # od и подобного на QTS может не быть: хватает tr и head
+newpw() { tr -dc 'a-f0-9' < /dev/urandom | head -c 16; }       # на QTS хватает tr и head
 
 first_run() {
     mkdir -p "$DATA/config"
