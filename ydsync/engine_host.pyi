@@ -87,6 +87,8 @@ class Host:
     rules_checked: Any
     rules_dirty: Any
     scan_cur: Any
+    scan_files: Any
+    scan_q: Any
     scanned: Any
     sel: Any
     stat_lock: Any

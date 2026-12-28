@@ -18,7 +18,7 @@
   POST /api/confirm_delete             разрешить массовое удаление, остановленное защитой max_delete
 Все POST требуют заголовок X-YD (защита от запросов с чужих сайтов).
 """
-from typing import Any
+from typing import Optional, Any
 import base64
 import collections
 import hmac
@@ -117,6 +117,7 @@ class App:
         self._tot_busy = False
         self.jobs = {}
         self.empty_state: dict = {"state": "idle", "items": []}
+        self.empty_del: Optional[dict] = None             # ход фонового удаления пустых папок
         self.dupes_state: dict = {"state": "idle"}
         self.auth_state = {"state": "idle"}
         self._who = (0.0, "", None)
@@ -534,12 +535,57 @@ class App:
             found = self._empty_alive(pg.get("items", ()))
             # найденное по ходу поиска (самые верхние папки; список может ещё дополниться и укрупниться)
             return {"state": "running", "items": empty.merge(found[:20000], [])[:3000], "found": len(found),
-                    "progress": {k: v for k, v in pg.items() if k != "items"}}
-        return st
+                    "progress": {k: v for k, v in pg.items() if k != "items"}, "deleting": self._del_view()}
+        return dict(st, deleting=self._del_view())
+
+    def _del_view(self):
+        d = self.empty_del
+        if not d:
+            return None
+        return {"state": d["state"], "total": d["total"], "done": d["done"], "ok": d["ok"], "cur": d["cur"],
+                "stopped": d["stop"], "bad": d["bad"][:20], "badn": len(d["bad"]), "error": d.get("error", "")}
+
+    def empty_delete_start(self, paths):
+        """Удаление пустых папок в фоне: страница видит ход (сколько сделано и какая папка сейчас) и может остановить."""
+        d = self.empty_del
+        if d and d["state"] == "running":
+            raise ValueError("удаление уже идёт")
+        paths = list(paths)
+        st: dict = {"state": "running", "total": len(paths), "done": 0, "ok": 0, "bad": [], "cur": "", "stop": False,
+              "t0": time.time()}
+        self.empty_del = st
+
+        def job():
+            try:
+                for p in paths:
+                    if st["stop"]:
+                        break
+                    st["cur"] = p
+                    r = self.empty_delete([p])["results"][0]
+                    st["done"] += 1
+                    if r["ok"]:
+                        st["ok"] += 1
+                    else:
+                        st["bad"].append({"path": r["path"], "msg": r["msg"]})
+            except Exception as e:
+                log.exception("удаление пустых папок")
+                st["error"] = str(e)
+            finally:
+                st["cur"] = ""
+                st["state"] = "done"
+                log.info("удаление пустых папок: удалено %d из %d, не удалось %d%s", st["ok"], st["total"], len(st["bad"]),
+                         " (остановлено)" if st["stop"] else "")
+        threading.Thread(target=job, daemon=True, name="empty-delete").start()
+        return {"started": True, "total": len(paths)}
+
 
     def empty_stop(self):
         """Остановить поиск сразу: показываем найденное к этому моменту, не дожидаясь, пока фоновый поток дочитает
         текущий запрос к облаку (он может долго ждать лимит запросов); его итог после остановки отбрасывается."""
+        d = self.empty_del
+        if d and d["state"] == "running":                 # идёт удаление: останавливаем его, поиск не трогаем
+            d["stop"] = True
+            return
         ev = getattr(self, "empty_stop_ev", None)
         if ev is None:
             return
@@ -1541,7 +1587,8 @@ class App:
             "index_state": eng.index_state, "trash_busy": eng.trash_busy,
             "queue": dict(zip(("files", "bytes"), self.db.dlq_stats())),
             "failed": self.db.fail_count("/", int(self.cfg["fail_attempts"])),
-            "scan_dirs": sorted(eng.scan_cur.values())[:6], "dirs_done": eng.dirs_done,
+            "scan_dirs": sorted(eng.scan_cur.values())[:6], "dirs_done": eng.dirs_done, "scan_files": eng.scan_files,
+            "scan_left": (eng.scan_q.qsize() if eng.scan_q is not None else 0),
             "totals": self._live_totals(), "rules": len(self.sel.rules), "pins": len(eng.pins),
             "session_files": eng.files_done, "session_bytes": eng.bytes_done,
             "disk": self._disk_info(), "cloud": self.cloud_space(), "update": self.upd.view(),
@@ -1894,6 +1941,11 @@ def make_handler(app, user, password):
                     if not isinstance(groups, list) or not groups or not all(isinstance(g, dict) for g in groups):
                         raise ValueError("groups")
                     return self._send(200, app.dupes_delete(groups[:3000]))
+                elif path == "/api/empty/delete_start":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not paths:
+                        raise ValueError("paths")
+                    return self._send(200, app.empty_delete_start(paths[:5000]))
                 elif path == "/api/empty/delete":
                     paths = body.get("paths")
                     if not isinstance(paths, list) or not paths:

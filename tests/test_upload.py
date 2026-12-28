@@ -1587,6 +1587,31 @@ class TestScanPriority(Up):
         self.assertEqual(order, ["/pr", "/pr/c", "/pr/d", "/pr/a", "/pr/b"])
 
 
+class TestScanProgress(Up):
+    def test_single_files_are_counted_and_queue_is_visible(self):
+        """Читаются отдельные файлы: счётчик папок стоит, поэтому считаем и файлы, а длину очереди видно по scan_q."""
+        eng = self.eng
+        eng.cfg["scan_workers"] = 1
+        eng.scan_files = 0
+        dirs0 = eng.dirs_done
+        seen_q = []
+        real = eng.scan_dir
+
+        def spy(path, full, force=False):
+            seen_q.append(eng.scan_q is not None)
+            eng.scan_file(path, {"md5": "m", "size": 1, "modified": "t"})
+            return []
+        eng.scan_dir = spy
+        try:
+            eng.scan([("/f/%d.bin" % i, False) for i in range(5)])
+        finally:
+            eng.scan_dir = real
+        self.assertEqual(eng.scan_files, 5)
+        self.assertEqual(eng.dirs_done, dirs0)
+        self.assertTrue(all(seen_q))
+        self.assertIsNone(eng.scan_q)                       # после обхода очередь не держим
+
+
 class TestRecheckAfterWalk(Up):
     def test_old_dirs_are_reread_after_long_walk(self):
         """После обхода, шедшего дольше срока, папки, прочитанные в его начале, читаются ещё раз и видят удаления в облаке."""

@@ -1,5 +1,5 @@
 import collections
-from typing import Optional
+from typing import Any, Optional
 import json
 import os
 import posixpath
@@ -87,6 +87,8 @@ class Engine(RulesMixin, PriorityMixin, PlacesMixin, ArchiveMixin, OpenMixin, Tr
         self.pending_files = 0
         self.pending_bytes = 0
         self.dirs_done = 0
+        self.scan_files = 0            # отдельных выбранных файлов прочитано за этот обход (папки считает dirs_done)
+        self.scan_q: Optional[Any] = None             # очередь текущего обхода: по её длине видно, сколько ещё осталось
         self.stat_lock = threading.Lock()
         self.files_done = 0
         self.bytes_done = 0

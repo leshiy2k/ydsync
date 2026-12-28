@@ -368,6 +368,66 @@ class TestEmptyDeleteWhileRunning(TestWeb):
         self.assertEqual([i["path"] for i in v["items"]], ["/c"])        # /a и вложенная /a/b не вернулись
 
 
+class TestEmptyDeleteJob(TestWeb):
+    """Удаление пустых папок идёт в фоне, ход виден в /api/empty (строка состояния показывает, что делается)."""
+
+    def _wait(self, cond, sec=5.0):
+        t = time.time() + sec
+        while time.time() < t:
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_progress_and_summary(self):
+        gate = threading.Event()
+        seen = []
+
+        def fake(paths):
+            seen.append(paths[0])
+            gate.wait(5)
+            bad = paths[0] == "/b"
+            return {"results": [{"path": paths[0], "ok": not bad, "msg": "в облаке есть файлы" if bad else ""}]}
+        self.app.empty_delete = fake
+        r = self.post("/api/empty/delete_start", {"paths": ["/a", "/b", "/c"]})
+        self.assertEqual(r["total"], 3)
+        self.assertTrue(self._wait(lambda: seen == ["/a"]))
+        d = self.get("/api/empty")["deleting"]
+        self.assertEqual((d["state"], d["total"], d["done"], d["cur"]), ("running", 3, 0, "/a"))
+        gate.set()
+        self.assertTrue(self._wait(lambda: self.get("/api/empty")["deleting"]["state"] == "done"))
+        d = self.get("/api/empty")["deleting"]
+        self.assertEqual((d["done"], d["ok"], d["badn"], d["cur"]), (3, 2, 1, ""))
+        self.assertEqual(d["bad"][0]["path"], "/b")
+
+    def test_second_start_while_running_is_refused(self):
+        gate = threading.Event()
+        self.app.empty_delete = lambda paths: (gate.wait(5), {"results": [{"path": paths[0], "ok": True, "msg": ""}]})[1]
+        self.post("/api/empty/delete_start", {"paths": ["/a", "/b"]})
+        with self.assertRaises(ValueError):
+            self.app.empty_delete_start(["/c"])
+        gate.set()
+        self.assertTrue(self._wait(lambda: self.app.empty_view()["deleting"]["state"] == "done"))
+
+    def test_stop_after_current(self):
+        gate = threading.Event()
+        calls = []
+
+        def fake(paths):
+            calls.append(paths[0])
+            gate.wait(5)
+            return {"results": [{"path": paths[0], "ok": True, "msg": ""}]}
+        self.app.empty_delete = fake
+        self.app.empty_delete_start(["/a", "/b", "/c"])
+        self.assertTrue(self._wait(lambda: calls == ["/a"]))
+        self.app.empty_stop()
+        gate.set()
+        self.assertTrue(self._wait(lambda: self.app.empty_view()["deleting"]["state"] == "done"))
+        d = self.app.empty_view()["deleting"]
+        self.assertEqual((d["done"], d["stopped"]), (1, True))
+        self.assertEqual(calls, ["/a"])
+
+
 class TestArchiveCleanNow(TestWeb):
     def test_clean_now_dry_and_real(self):
         root = self.cfg["archive_root"]

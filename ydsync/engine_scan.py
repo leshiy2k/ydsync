@@ -166,6 +166,7 @@ class ScanMixin(_Base):
             self.db.link_del(p)
         self.db.mark_scanned(p, 0.0)
         self.scanned.add(p)
+        self.scan_files += 1
         return []
 
     def scan(self, targets):
@@ -175,6 +176,7 @@ class ScanMixin(_Base):
         # Очередь с приоритетом: сначала папки, которые уже есть на устройстве (там идёт синхронизация), потом остальные.
         # Лимит запросов к API общий и на огромном Диске полный обход идёт десятки часов, поэтому порядок важен.
         q: queue.PriorityQueue = queue.PriorityQueue()
+        self.scan_q = q
         seq = itertools.count()
 
         def prio(path):
@@ -215,6 +217,7 @@ class ScanMixin(_Base):
             q.put((9, next(seq), None))
         for th in ths:
             th.join()
+        self.scan_q = None
         self.db.flush()
 
     def recent_dirs(self):

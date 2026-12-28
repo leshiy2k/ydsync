@@ -61,6 +61,7 @@ class RunMixin(_Base):
         self.fatal = None
         self.pending_files = self.pending_bytes = 0
         self.dirs_done = 0
+        self.scan_files = 0
         self.reload_pins()
         self.rule_paths = {rp for rp, inc in self.sel.rules} | set(self.pins)
         self.alive = set()

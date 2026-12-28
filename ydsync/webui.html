@@ -361,7 +361,9 @@ async function refreshStatus() {
   $("phase").innerHTML = ""; $("phase").append("Состояние: ", h("b", {text: s.phase}), s.trash_busy ? " · читаю корзину в фоне" : "");
   $("speed").textContent = s.speed_bps > 1 ? fmt(s.speed_bps) + "/с · " + s.files_per_s.toFixed(1) + " файлов/с · лимит " + s.limit_rps + " запр/с" : "";
   $("scaninfo").textContent = (s.phase || "").startsWith("обход") && s.scan_dirs && s.scan_dirs.length
-    ? "Читаю: " + s.scan_dirs[0] + (s.scan_dirs.length > 1 ? " (+" + (s.scan_dirs.length - 1) + " параллельно)" : "") + " · прочитано папок: " + s.dirs_done : "";
+    ? "Читаю: " + s.scan_dirs[0] + (s.scan_dirs.length > 1 ? " (+" + (s.scan_dirs.length - 1) + " параллельно)" : "") + " · прочитано папок: " + s.dirs_done.toLocaleString("ru-RU") +
+      (s.scan_files ? ", файлов: " + s.scan_files.toLocaleString("ru-RU") : "") + (s.scan_left ? " · в очереди обхода: " + s.scan_left.toLocaleString("ru-RU") : "") : "";
+  $("scaninfo").title = $("scaninfo").textContent;                       // длинный путь обрезается: полный виден в подсказке
   const qn = s.queue || {files: 0, bytes: 0};
   const qi = $("queueinfo");
   qi.textContent = qn.files ? "В очереди на скачивание: " + qn.files + " файлов · " + fmt(qn.bytes) : "";
@@ -1864,9 +1866,30 @@ function renderEmpty(items) {
   }
   emptyMaster();
 }
+let emptyWasDeleting = false;
 async function loadEmpty() {
   const j = await api("/api/empty");
   clearTimeout(emptyTimer);
+  const d = j.deleting, delRun = !!(d && d.state === "running");
+  let delSummary = "";
+  if (delRun) {
+    emptyWasDeleting = true;
+    $("emptymsg").textContent = "Удаление " + Math.min(d.done + 1, d.total).toLocaleString("ru-RU") + " из " + d.total.toLocaleString("ru-RU") +
+      (d.cur ? ": " + d.cur : ": подготовка") + (d.badn ? " · не удалось: " + d.badn : "") + (d.stopped ? " · останавливаю…" : "");
+    $("emptymsg").title = d.cur || "";
+    $("emptystop").disabled = !!d.stopped; $("emptydel").disabled = true; $("emptyscan").disabled = true;
+    renderEmpty(j.items || []);
+    emptyTimer = setTimeout(() => { if (tab === "empty") loadEmpty(); }, 1000);
+    return;
+  }
+  $("emptyscan").disabled = false;
+  if (emptyWasDeleting && d && d.state === "done") {       // итог показываем один раз, когда сами видели ход удаления
+    emptyWasDeleting = false;
+    delSummary = (d.stopped ? "Остановлено. " : "") + "Удалено папок: " + d.ok.toLocaleString("ru-RU") + " из " + d.total.toLocaleString("ru-RU") +
+      (d.badn ? ", не удалось: " + d.badn + " (" + d.bad.slice(0, 5).map(x => x.path + ": " + x.msg).join("; ") + (d.badn > 5 ? "; …" : "") + ")" : "") +
+      (d.error ? ". Ошибка: " + d.error : "");
+  }
+  $("emptymsg").title = "";
   $("emptystop").disabled = j.state !== "running";
   if (j.state === "running") {
     const g = j.progress || {};
@@ -1881,6 +1904,7 @@ async function loadEmpty() {
   emptyShown = -1;
   renderEmpty(j.items);
   $("emptydel").disabled = !j.items.length;
+  if (delSummary) $("emptymsg").textContent = delSummary;
 }
 $("emptyscan").addEventListener("click", async () => {
   const deep = $("emptydeep").checked, excluded = deep && $("emptyexcl").checked;
@@ -1892,9 +1916,11 @@ $("emptystop").addEventListener("click", async () => { await api("/api/empty/sto
 $("emptydel").addEventListener("click", async () => {
   const paths = [...document.querySelectorAll("#emptylist input:checked")].map(x => x.dataset.path);
   if (!paths.length || !confirm("Удалить пустых папок: " + paths.length + "?\nВ облаке они уйдут в корзину Диска, с устройства удалятся.")) return;
-  const r = await api("/api/empty/delete", {paths});
-  const bad = r.results.filter(x => !x.ok);
-  $("emptymsg").textContent = "Удалено: " + (r.results.length - bad.length) + (bad.length ? ", не удалось: " + bad.map(x => x.path + " (" + x.msg + ")").join("; ") : "");
+  $("emptymsg").textContent = "Удаление: подготовка…";            // ответ приходит сразу, ход виден в строке состояния
+  $("emptydel").disabled = true; $("emptyscan").disabled = true;
+  try { await api("/api/empty/delete_start", {paths}); }
+  catch (e) { $("emptymsg").textContent = "Не удалось начать удаление: " + e.message; $("emptyscan").disabled = false; loadEmpty(); return; }
+  emptyWasDeleting = true;
   loadEmpty();
 });
 // ---- Дубли ----
