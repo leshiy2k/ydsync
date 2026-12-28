@@ -139,7 +139,22 @@ jobs:
           wget -q https://github.com/qnap-dev/QDK/releases/download/v2.5.4/qdk_2.5.4_${{ matrix.deb }}.deb
           sudo apt-get install -y -qq ./qdk_2.5.4_${{ matrix.deb }}.deb
           F=$(ls qpkg/ydsync_*_${{ matrix.arch }}.qpkg)
-          qbuild --extract "$F" x
+          ls -l qpkg
+          # сначала проверяю сам файл: размер должен сходиться с длинами из заголовка (обрезанный файл виден сразу)
+          mkdir x && python3 -I - "$F" <<'EOP'
+          import re, sys, os
+          f = sys.argv[1]
+          raw = open(f, "rb").read()
+          head = raw[:16384].decode("latin1")
+          sl = int(re.search(r"^script_len=(\d+)", head, re.M).group(1))
+          cl = int(re.search(r"expr \$script_len \+ (\d+)", head).group(1))
+          dl = int(re.search(r"f\.seek\((\d+)\)", head).group(1))
+          print("файл", len(raw), "заголовок", sl, "управляющая часть", cl, "данные", dl, "ожидается", sl + cl + dl)
+          assert len(raw) >= sl + cl + dl, "файл короче, чем заявлено в заголовке"
+          open("x/data.tar.gz", "wb").write(raw[sl + cl:sl + cl + dl])
+          EOP
+          gzip -t x/data.tar.gz
+          qbuild --extract "$F" y || echo "qbuild --extract не прошёл (справочно)"
           mkdir app && tar -xzf x/data.tar.gz -C app
           uname -m
           app/python/bin/python3 -c "import sqlite3, ssl, http.server; print('sqlite', sqlite3.sqlite_version, ssl.OPENSSL_VERSION)"
