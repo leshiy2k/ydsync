@@ -30,7 +30,7 @@ MERGE((a_cli, "ydsync", "ydsync"), (a_dm, "ydsync-daemon", "ydsync-daemon"), (a_
 vdir = os.environ.get("YDSYNC_WIN_VERSION_DIR", "")
 
 def ver_file(name):
-    pth = os.path.join(vdir, name + ".txt") if vdir else ""
+    pth = os.path.abspath(os.path.join(vdir, name + ".txt")) if vdir else ""     # PyInstaller считает относительные пути от папки spec, не от текущей
     return pth if win and pth and os.path.exists(pth) else None
 
 def exe(a, name, console):
