@@ -20,6 +20,7 @@ import concurrent.futures as cf
 
 from .api import ApiError, Cancelled, ResumeRefused
 from .selection import norm
+from .enghelp import ADOPT_MIN
 
 log = logging.getLogger("ydsync.up")
 
@@ -112,6 +113,7 @@ class Uploader:
         self.pending_ver = 0
         self.running = False           # идёт обход зеркала для выгрузки
         self.run_lock = threading.RLock()  # один проход выгрузки за раз (цикл, inotify, открытие папки)
+        self.cancel_paths: set = set()   # файлы, выгрузку которых надо прервать (усыновлены как копия облачного)
         self.pending_paths = set()     # файлы и папки на NAS, ещё не выгруженные в облако (для значков в интерфейсе)
         self.new_dirs = {}             # новые пустые папки на NAS: путь -> что добавить в выбор
         self.errors = 0
@@ -356,6 +358,9 @@ class Uploader:
             return
         self.new_dirs = {}
         noup = eng.db.noup_all()
+        for p in [p for p in noup if not eng.offline(p) and not os.path.lexists(eng.local_path(p))]:
+            eng.db.noup_del(p)                      # файл удалён руками: запись «не выгружать» больше ни к чему
+            del noup[p]
         new: list = []
         budget = [self.MAX_META]
 
@@ -1002,6 +1007,20 @@ class Uploader:
         res = self.upload_one(cp, c, False)
         return cp if res else False
 
+    def _adopt_cloud_twin(self, p, lp, md5, size, st):
+        """В облаке в этой же папке уже есть файл с тем же размером и md5, которого на устройстве ещё нет, а нужен: значит lp и есть его
+        локальная копия под другим именем. Выгружать второй экземпляр не надо."""
+        eng = self.eng
+        if size < ADOPT_MIN or eng.db.q("SELECT 1 FROM nodes WHERE path=?", (p,), fresh=False):
+            return False
+        for c in eng.db.children(posixpath.dirname(p) or "/", fresh=True):
+            if c["type"] == "file" and c["md5"] == md5 and (c["size"] or 0) == size and c["path"] != p \
+                    and eng.wanted(c["path"]) and not os.path.lexists(eng.local_path(c["path"])):
+                eng.adopt_local_as(c["path"], os.path.basename(lp), md5, size, st.st_mtime)
+                eng.up.cancel_paths.discard(p)
+                return True
+        return False
+
     def upload_one(self, p, lp, overwrite, partial=False, claimed=False):
         """claimed=True: вызывающий уже занял путь в eng.up_busy и сам его освободит («Загрузить файлы»)."""
         eng = self.eng
@@ -1028,6 +1047,8 @@ class Uploader:
             eng.active[p] = {"size": size, "done": 0, "t": time.time(), "up": True}
         try:
             md5 = md5_file(lp)
+            if self._adopt_cloud_twin(p, lp, md5, size, st):
+                return None
             eng.api.ensure_dirs(posixpath.dirname(p), self.made_dirs)
             href = eng.api.upload_href(p, overwrite)
             if href is None:
@@ -1041,6 +1062,10 @@ class Uploader:
                     act["done"] = n
                 if time.time() - chk[0] >= 2:
                     chk[0] = time.time()
+                    if p in self.cancel_paths:
+                        self.cancel_paths.discard(p)
+                        log.info("выгрузка %s прервана: файл оказался локальной копией файла из облака", p)
+                        raise Cancelled()
                     if not os.path.lexists(lp):
                         raise Cancelled()                    # файл удалили или унесли, пока он выгружался: дальше слать нечего
             try:

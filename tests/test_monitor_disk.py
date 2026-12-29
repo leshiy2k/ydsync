@@ -287,5 +287,99 @@ class TestArchiveCloudNames(Base):
         self.assertNotIn("disk", it)
 
 
+class TestNoUpPurge(_Srv):
+    def mk(self, name, data=b"x"):
+        lp = self.m("/a/" + name)
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        open(lp, "wb").write(data)
+        self.eng.db.noup_put("/a/" + name, len(data), 1.0)
+        return lp
+
+    def post(self, path, body):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-YD": "1", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as r:
+            return json.loads(r.read())
+
+    def test_purge_trashes_in_cloud_and_removes_locally(self):
+        a, b = self.mk(".dropbox.attr"), self.mk("keep.txt")
+        calls = []
+        with mock.patch.object(self.eng.api, "trash", lambda p: calls.append(p)):
+            r = self.post("/api/noup_purge", {"paths": ["/a/.dropbox.attr"]})
+        self.assertEqual((r["done"], r["failed"], r["left"]), (1, [], 1))
+        self.assertEqual(calls, ["/a/.dropbox.attr"])
+        self.assertFalse(os.path.exists(a))
+        self.assertTrue(os.path.exists(b))                          # неотмеченное не тронуто
+        self.assertEqual([x["path"] for x in self.get("/api/noup")["items"]], ["/a/keep.txt"])
+
+    def test_cloud_error_keeps_file_and_record(self):
+        a = self.mk(".localized")
+
+        def boom(p):
+            raise RuntimeError("нет связи")
+        with mock.patch.object(self.eng.api, "trash", boom):
+            r = self.post("/api/noup_purge", {"paths": ["/a/.localized"]})
+        self.assertEqual(r["done"], 0)
+        self.assertEqual(len(r["failed"]), 1)
+        self.assertTrue(os.path.exists(a))
+        self.assertEqual(self.eng.db.noup_count(), 1)
+
+    def test_records_of_missing_files_disappear(self):
+        a = self.mk("gone.txt")
+        self.mk("here.txt")
+        os.remove(a)
+        j = self.get("/api/noup")
+        self.assertEqual([x["path"] for x in j["items"]], ["/a/here.txt"])
+        self.assertEqual(j["total"], 1)
+
+
+class TestAdoptTwin(Base):
+    def setUp(self):
+        super().setUp()
+        self.data = b"z" * 5000
+        self.fake.put('/v/Ролик "Р".mov', self.data)
+        self.eng.cycle(full=True)                                  # индекс облака (без выбора файл не скачивается)
+        self.rules("+ /v\n")
+        self.lp = self.m("/v/Ролик -Р-.mov")                         # своё имя, облако его не знает
+        os.makedirs(os.path.dirname(self.lp))
+        open(self.lp, "wb").write(self.data)
+
+    def test_download_adopts_same_content_under_other_name(self):
+        import hashlib
+        md5 = hashlib.md5(self.data).hexdigest()
+        with mock.patch("ydsync.engine_dl.ADOPT_MIN", 1), mock.patch.object(self.eng.api, "fetch") as fetch:
+            ok = self.eng.download_one(('/v/Ролик "Р".mov', md5, len(self.data), None))
+        self.assertTrue(ok)
+        fetch.assert_not_called()
+        self.assertEqual(self.eng.local_path('/v/Ролик "Р".mov'), self.lp)       # имя запомнено
+        self.assertEqual(self.eng.db.fsnames_all()['/v/Ролик "Р".mov'], "Ролик -Р-.mov")
+        self.assertIn("/v/Ролик -Р-.mov", self.eng.up.cancel_paths)
+        self.assertTrue(os.path.exists(self.lp))
+
+    def test_different_content_is_not_adopted(self):
+        import hashlib
+        open(self.lp, "wb").write(b"q" * 5000)
+        md5 = hashlib.md5(self.data).hexdigest()
+        with mock.patch("ydsync.engine_dl.ADOPT_MIN", 1):
+            self.assertFalse(self.eng.adopt_twin_on_disk('/v/Ролик "Р".mov', md5, len(self.data)))
+        self.assertNotIn('/v/Ролик "Р".mov', self.eng.fsn)
+
+    def test_upload_adopts_instead_of_sending_second_copy(self):
+        import hashlib
+        md5 = hashlib.md5(self.data).hexdigest()
+        self.eng.cycle(full=True)                                  # с выбором облачный файл скачивается и индексируется...
+        q = self.eng.local_path('/v/Ролик "Р".mov')
+        os.remove(q)                                               # ...а потом пропадает с устройства: остаётся «только в облаке»
+        self.eng.db.local_del('/v/Ролик "Р".mov')
+        sent = []
+        with mock.patch("ydsync.uploader.ADOPT_MIN", 1), mock.patch.object(self.eng.api, "put_file", lambda *a, **k: sent.append(1)), \
+                mock.patch.object(self.eng.api, "upload_href", return_value="http://h"):
+            res = self.eng.up.upload_one("/v/Ролик -Р-.mov", self.lp, False)
+        self.assertIsNone(res)
+        self.assertEqual(sent, [])
+        self.assertEqual(self.eng.db.fsnames_all()['/v/Ролик "Р".mov'], "Ролик -Р-.mov")
+        self.assertEqual(md5, self.eng.db.local_get('/v/Ролик "Р".mov')["md5"])
+
+
 if __name__ == "__main__":
     unittest.main()

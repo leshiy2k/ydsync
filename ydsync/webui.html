@@ -634,7 +634,8 @@ async function showNoUp() {
   const checks = new Map();
   const cnt = h("span", {class: "meta", text: ""});
   const back = h("button", {class: "pri", text: "Вернуть к выгрузке отмеченные", disabled: true});
-  const upd = () => { let n = 0; for (const [, c] of checks) if (c.checked) n++; cnt.textContent = "Отмечено: " + n; back.disabled = !n; };
+  const purge = h("button", {text: "Удалить везде отмеченные", disabled: true, style: "color:#c0392b", title: "Файл уйдёт в корзину Диска и будет стёрт с устройства"});
+  const upd = () => { let n = 0; for (const [, c] of checks) if (c.checked) n++; cnt.textContent = "Отмечено: " + n; back.disabled = !n; purge.disabled = !n; };
   const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
   for (const it of j.items) {
     const c = h("input", {type: "checkbox"}); checks.set(it.path, c); c.addEventListener("change", upd);
@@ -650,13 +651,21 @@ async function showNoUp() {
     try { await api("/api/noup_back", {paths}); } catch (e) { alert("Ошибка: " + e.message); return; }
     box.remove(); refreshStatus(); showNoUp();
   });
+  purge.addEventListener("click", async () => {
+    const paths = [...checks].filter(([, c]) => c.checked).map(([p]) => p);
+    if (!paths.length || !confirm("Удалить везде файлов: " + paths.length + "?\nВ облаке они уйдут в корзину Диска, а с устройства будут стёрты насовсем.")) return;
+    let r;
+    try { r = await api("/api/noup_purge", {paths}); } catch (e) { alert("Ошибка: " + e.message); return; }
+    if (r.failed && r.failed.length) alert("Не удалось: " + r.failed.length + "\n" + r.failed.slice(0, 5).map(f => f.path + ": " + f.msg).join("\n"));
+    box.remove(); refreshStatus(); showNoUp();
+  });
   const box = h("div", {id: "noupbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
     h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(1000px,96vw);height:min(84vh,760px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
       h("div", {style: "padding:10px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
         h("b", {text: "Не выгружаются в облако: " + j.total + (j.total > j.items.length ? " (показаны первые " + j.items.length + ")" : "")}),
         h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
       h("div", {style: "padding:8px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
-        h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, back),
+        h("label", {style: "display:flex;gap:6px;align-items:center"}, all, "Отметить все"), cnt, back, purge),
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
   document.body.append(box);

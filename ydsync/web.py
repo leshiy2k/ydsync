@@ -2,6 +2,7 @@
 
 Страница (webui.html) ходит в JSON API:
   GET  /api/tree?path=/папка     содержимое папки с состоянием выбора/закрепления/скачивания
+  POST /api/noup_purge           «не выгружаются» → удалить везде (корзина Диска и устройство), paths
   GET  /api/status               состояние демона, скорость, итоги
   GET  /api/monitor              история скорости и очередей, ошибки по дням, размеры баз
   GET  /api/log                  строки журнала (?n=, level=all|warning|error, q=текст, quiet=1)
@@ -311,8 +312,56 @@ class App:
         log.info("веб: в очереди скачивания вперёд: %d из %d", n, len(paths))
         return {"moved": n}
 
+    def noup_prune(self):
+        """Убирает из списка записи о файлах, которых на устройстве уже нет (их удалили руками): выгружать там нечего."""
+        eng, n = self.eng, 0
+        for p in list(eng.db.noup_all()):
+            try:
+                if eng.offline(p) or os.path.lexists(eng.local_path(p)):
+                    continue
+            except ValueError:
+                continue
+            eng.db.noup_del(p)
+            n += 1
+        return n
+
+    def noup_purge(self, paths):
+        """«Удалить везде»: файл уходит в корзину Диска (если он там есть) и стирается с устройства, запись о нём забывается.
+        Если облако не ответило, файл на устройстве остаётся и запись тоже: ничего не теряется наполовину."""
+        eng, db = self.eng, self.eng.db
+        done, fails = 0, []
+        with self.lock:
+            for raw in paths[:20000]:
+                p = norm(raw)
+                if p == "/":
+                    continue
+                try:
+                    eng.api.trash(p)                          # 404 (в облаке уже нет) — не ошибка
+                except Exception as e:
+                    fails.append({"path": p, "msg": str(e)})
+                    continue
+                lp = eng.local_path(p)
+                try:
+                    if os.path.lexists(lp):
+                        os.remove(lp)
+                except OSError as e:
+                    fails.append({"path": p, "msg": "в облаке удалено, на устройстве не удалось: %s" % e})
+                    continue
+                db.noup_del(p)
+                db.local_del(p)
+                db.del_subtree(p)
+                try:
+                    eng.prune(os.path.dirname(lp))
+                except OSError:
+                    pass
+                eng.ev("удалён везде", p, "из списка «не выгружаются»")
+                done += 1
+        self.cache.clear()
+        return {"done": done, "failed": fails[:50], "left": db.noup_count()}
+
     def noup_list(self, limit=20000):
         """Файлы, которые не выгружаются в облако (отмечены «не выгружать» или оставлены на устройстве после удаления в облаке)."""
+        self.noup_prune()
         rows = self.eng.db.noup_list(limit)
         return {"total": self.eng.db.noup_count(),
                 "items": [{"path": r["path"], "size": r["size"], "mtime": r["mtime"]} for r in rows]}
@@ -1933,6 +1982,8 @@ def make_handler(app, user, password):
                     app.places_set(body["path"], body["dir"], bool(body.get("move", True)))
                 elif path == "/api/places/remove":
                     app.places_remove(body["path"], bool(body.get("move", True)))
+                elif path == "/api/noup_purge":
+                    return self._send(200, app.noup_purge(body.get("paths") or []))
                 elif path == "/api/noup_back":
                     self._send(200, app.noup_back(body.get("paths") or [], bool(body.get("all"))))
                     return

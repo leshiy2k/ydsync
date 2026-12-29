@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.error
 from .api import Cancelled
-from .enghelp import GIB, WIN_PATH_MAX, DiskFull, log, md5_file, parse_ts, path_too_long
+from .enghelp import ADOPT_MIN, FOREIGN_SERVICE, GIB, WIN_PATH_MAX, DiskFull, log, md5_file, parse_ts, path_too_long
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -303,6 +303,8 @@ class DownloadMixin(_Base):
             return False        # пока идёт обход для выгрузки, удалённое на устройстве не воскрешаем: решит выгрузка
         if not os.path.lexists(lp) and md5 and self.restore_from_archive(p, md5, size, modified, lp):
             return True
+        if md5 and size >= ADOPT_MIN and not os.path.lexists(lp) and self.adopt_twin_on_disk(p, md5, size):
+            return True
         tmpd = self.tmp_for(p)
         os.makedirs(tmpd, exist_ok=True)
         tmp = os.path.join(tmpd, hashlib.sha1(p.encode()).hexdigest() + ".part")
@@ -313,6 +315,47 @@ class DownloadMixin(_Base):
         finally:
             with self.stat_lock:
                 self.active.pop(p, None)
+
+    def adopt_twin_on_disk(self, p, md5, size):
+        """Перед скачиванием: в той же папке на устройстве лежит чужой для облака файл (имя не совпало ни с одним облачным,
+        например родной клиент заменил « на -) с тем же размером и md5. Скачивать его второй раз не нужно: запоминаем
+        соответствие имени и берём этот файл за локальную копию. Вернёт True, если усыновили."""
+        lp = self.local_path(p)
+        par = os.path.dirname(lp)
+        if not os.path.isdir(par):
+            return False
+        known = {self.rev_key(self.local_comp(c["path"])) for c in self.db.children(posixpath.dirname(p) or "/", fresh=True)}
+        try:
+            cands = [e for e in os.scandir(par) if e.is_file(follow_symlinks=False) and self.rev_key(e.name) not in known
+                     and e.stat().st_size == size and e.name.lower() not in FOREIGN_SERVICE]
+        except OSError:
+            return False
+        for e in cands:
+            if self.interrupt.is_set():
+                return False
+            try:
+                if md5_file(e.path) != md5:
+                    continue
+                st = os.stat(e.path)
+            except OSError:
+                continue
+            self.adopt_local_as(p, e.name, md5, size, st.st_mtime)
+            return True
+        return False
+
+    def adopt_local_as(self, p, name, md5, size, mtime):
+        """Файл на устройстве с именем name — локальная копия облачного p: соответствие имён в базу, выгрузку этого файла отменить."""
+        folder = posixpath.dirname(p) or "/"
+        guess = posixpath.join(folder, name)                 # облачный путь, под которым выгрузка считала бы файл новым
+        self.fsn[p] = name
+        self.db.fsnames_put({p: name})
+        self.db.local_put(p, md5, size, mtime)
+        self.db.noup_del(guess)
+        self.up.cancel_paths.add(guess)
+        self.up.pending_paths.discard(guess)
+        self.up.pending_ver += 1
+        log.info("файл на устройстве %s — это %s (совпали размер и md5): скачивать и выгружать не нужно", name, p)
+        self.ev("усыновлён файл на устройстве", p, "имя на диске: " + name)
 
     def local_changed(self, p, lp):
         """Файл на устройстве правили после последней синхронизации: качать поверх нельзя (решит выгрузка)."""
