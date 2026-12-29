@@ -164,7 +164,7 @@ class TestWeb(Base):
             time.sleep(0.2)
         self.assertEqual(self.tree(), {"/a/f1.txt"})
         st = self.get("/api/status")
-        self.assertIn(st["phase"], ("ожидание", "проверка", "обход облака", "загрузка", "очистка"))
+        self.assertIn(st["phase"], ("ожидание", "проверка", "обход облака", "загрузка", "очистка", "поиск изменений на устройстве", "выгрузка", "выгрузка новых папок", "перепроверка папок"))
         self.assertEqual(st["version"], web.__version__)
         self.assertFalse(st["no_login"])
         self.assertIsInstance(st["active"], list)
