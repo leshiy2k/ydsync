@@ -593,8 +593,9 @@ function fillTree(body, items, o) {
       let cur = d, label = d.name;
       while (!cur.files.length && cur.dirs.size === 1) { cur = [...cur.dirs.values()][0]; label += "/" + cur.name; }
       const full = prefix + "/" + label, n = total(cur);
-      const dc = h("input", {type: "checkbox"}), arrow = h("span", {text: depth ? "▸ " : "▾ ", style: "cursor:pointer"});
-      const sub = h("div", {style: "padding-left:20px;" + (depth ? "display:none" : "")});
+      const dc = h("input", {type: "checkbox"}), arrow = h("span", {text: (!depth || o.expand) ? "▾ " : "▸ ", style: "cursor:pointer"});
+      const open0 = !depth || o.expand;
+      const sub = h("div", {style: "padding-left:20px;" + (open0 ? "" : "display:none")});
       const rec = {dc, files: [], kids: []};
       recs.push(rec);
       const head = h("div", {class: "trow", style: "display:flex;gap:6px;align-items:center;padding:3px 0"}, dc, arrow,
@@ -607,8 +608,11 @@ function fillTree(body, items, o) {
       for (const fl of [...cur.files].sort((a, b) => a.name < b.name ? -1 : 1)) {
         const c = h("input", {type: "checkbox"}); o.checks.set(fl.it.path, c); rec.files.push(c);
         c.addEventListener("change", () => { refresh(); o.upd(); });
-        sub.append(h("label", {class: "meta trow", title: fl.it.path, style: "display:flex;gap:6px;align-items:center;padding:1px 0"}, c,
-          h("span", {text: fl.name + (fl.it.size != null ? "  · " + fmt(fl.it.size) : ""), style: "word-break:break-all"})));
+        const nm = h("span", {text: fl.name, style: "word-break:break-all" + (o.open ? ";cursor:pointer" : "")});
+        if (o.open) nm.addEventListener("click", ev => { ev.preventDefault(); o.open(fl.it); });
+        sub.append(h("label", {class: "meta trow", title: fl.it.path + (o.open ? "\nНажми на имя, чтобы открыть папку в дереве" : ""), style: "display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;padding:1px 0"}, c, nm,
+          fl.it.size != null ? h("span", {text: "· " + fmt(fl.it.size)}) : null,
+          fl.it.note ? h("div", {text: fl.it.note, style: "flex-basis:100%;padding-left:24px;color:var(--warn)"}) : null));
       }
       dc.addEventListener("change", () => { setAll(rec, dc.checked); refresh(); o.upd(); });
       level.push(rec);
@@ -734,36 +738,34 @@ async function showQueue() {
   try { j = await api("/api/dlq"); } catch (e) { alert("Не удалось получить очередь: " + e.message); return; }
   const old = $("dlbox"); if (old) old.remove();
   const q = h("input", {type: "search", placeholder: "Поиск по пути", style: "width:240px"});
-  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:4px 0"});
+  const body = h("div", {style: "overflow-y:scroll;flex:1;min-height:0;padding:6px 12px"});
   const all = h("input", {type: "checkbox", title: "Отметить показанные"});
   const front = h("button", {text: "Скачать сейчас", disabled: true, title: "Поставить отмеченные файлы в начало очереди"});
+  const purge = h("button", {text: "Удалить совсем", disabled: true, title: "Убрать отмеченные файлы отовсюду: в облаке в корзину Диска, с устройства, из очереди"});
   const picked = new Set();
   const fmtWait = s => s >= 3600 ? Math.round(s / 3600) + " ч" : s >= 60 ? Math.round(s / 60) + " мин" : s + " с";
-  const upd = () => { front.disabled = !picked.size; front.textContent = picked.size ? "Скачать сейчас (" + picked.size + ")" : "Скачать сейчас"; };
-  let shown = [];
+  const checks = new Map();
+  const upd = () => {
+    for (const [p, c] of checks) c.checked ? picked.add(p) : picked.delete(p);
+    front.disabled = purge.disabled = !picked.size;
+    front.textContent = picked.size ? "Скачать сейчас (" + picked.size + ")" : "Скачать сейчас";
+    purge.textContent = picked.size ? "Удалить совсем (" + picked.size + ")" : "Удалить совсем";
+  };
+  let tree = null;
   const draw = () => {
     const t = q.value.trim().toLowerCase(), rows = t ? j.items.filter(x => x.path.toLowerCase().includes(t)) : j.items;
-    shown = rows.slice(0, 1500);
-    body.innerHTML = ""; all.checked = false;
+    const shown = rows.slice(0, 1500);
+    body.innerHTML = ""; all.checked = false; checks.clear();
     if (!rows.length) body.append(h("div", {class: "empty", text: "Ничего не найдено"}));
-    for (const it of shown) {
-      const dir = it.path.slice(0, it.path.lastIndexOf("/")) || "/", name = it.path.slice(it.path.lastIndexOf("/") + 1);
-      const note = it.tries ? "попыток: " + it.tries + (it.wait ? ", следующая через " + fmtWait(it.wait) : "") + (it.err ? " · " + it.err : "") : "";
-      const c = h("input", {type: "checkbox"}); c.checked = picked.has(it.path);
-      c.addEventListener("change", () => { c.checked ? picked.add(it.path) : picked.delete(it.path); upd(); });
-      const nm = h("span", {style: "cursor:pointer", title: it.path + "\nНажми, чтобы открыть папку в дереве", on: {click: () => { box.remove(); go(dir); }}},
-        h("b", {text: name}), h("span", {class: "meta", text: "  " + dir}));
-      body.append(h("div", {style: "display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:4px 14px;border-bottom:1px solid var(--line);font-size:13px"},
-        c, h("div", {style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"}, nm),
-        h("span", {class: "meta", text: fmt(it.size)}),
-        note ? h("div", {class: "meta", style: "grid-column:2/4;color:var(--warn)", text: note}) : null));
-    }
+    const items = shown.map(it => ({path: it.path, size: it.size,
+      note: it.tries ? "попыток: " + it.tries + (it.wait ? ", следующая через " + fmtWait(it.wait) : "") + (it.err ? " · " + it.err : "") : ""}));
+    tree = fillTree(body, items, {checks, upd, expand: shown.length <= 400 || !!t,
+      open: it => { box.remove(); go(it.path.slice(0, it.path.lastIndexOf("/")) || "/"); }});
+    for (const [p, c] of checks) c.checked = picked.has(p);
+    tree.refresh(); upd();
     if (rows.length > 1500) body.append(h("div", {class: "meta", style: "padding:8px 14px", text: "Показаны первые 1500. Уточните поиск."}));
   };
-  all.addEventListener("change", () => {
-    for (const it of shown) all.checked ? picked.add(it.path) : picked.delete(it.path);
-    body.querySelectorAll("input[type=checkbox]").forEach(c => c.checked = all.checked); upd();
-  });
+  all.addEventListener("change", () => { tree.setAll(all.checked); upd(); });
   front.addEventListener("click", async () => {
     const list = j.items.map(x => x.path).filter(p => picked.has(p)).slice(0, 300);
     front.disabled = true;
@@ -773,15 +775,25 @@ async function showQueue() {
       j = await api("/api/dlq"); picked.clear(); upd(); draw();
     } catch (e) { alert("Не удалось: " + e.message); }
   });
+  purge.addEventListener("click", async () => {
+    const list = j.items.map(x => x.path).filter(p => picked.has(p)).slice(0, 2000);
+    if (!list.length || !confirm("Удалить совсем файлов: " + list.length + "?\nВ облаке они уйдут в корзину Диска (пустые папки тоже), с устройства будут стёрты, из очереди убраны.")) return;
+    purge.disabled = true;
+    let r;
+    try { r = await api("/api/dlq/purge", {paths: list}); } catch (e) { alert("Ошибка: " + e.message); upd(); return; }
+    if (r.failed && r.failed.length) alert("Не удалось: " + r.failed.length + "\n" + r.failed.slice(0, 5).map(f => f.path + ": " + f.msg).join("\n"));
+    else toast("Удалено совсем: " + r.done);
+    j = await api("/api/dlq"); picked.clear(); draw(); refreshStatus();
+  });
   q.addEventListener("input", draw);
   const box = h("div", {id: "dlbox", style: "position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center"},
     h("div", {style: "background:var(--bg,#fff);color:var(--fg);border-radius:10px;width:min(900px,96vw);height:min(80vh,700px);display:flex;flex-direction:column;box-shadow:0 8px 30px rgba(0,0,0,.4)"},
       h("div", {style: "padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line)"},
         all, h("b", {text: "В очереди на скачивание: " + j.files + " · " + fmt(j.bytes) + (j.truncated ? " (показаны первые " + j.items.length + ")" : "")}),
-        q, front, h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
+        q, front, purge, h("span", {style: "flex:1"}), h("button", {text: "Закрыть", on: {click: () => box.remove()}})),
       body));
   box.addEventListener("click", ev => { if (ev.target === box) box.remove(); });
-  document.body.append(box); draw(); q.focus();
+  document.body.append(box); draw(); kbList(box, body); q.focus();
 }
 async function showBlockedDelete(kind) {
   const held = kind === "held";

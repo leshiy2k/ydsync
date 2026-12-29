@@ -2,6 +2,7 @@
 
 Страница (webui.html) ходит в JSON API:
   GET  /api/tree?path=/папка     содержимое папки с состоянием выбора/закрепления/скачивания
+  POST /api/dlq/purge            очередь скачивания → удалить совсем (корзина Диска, устройство, очередь), paths
   POST /api/noup_purge           «не выгружаются» → удалить везде (корзина Диска и устройство), paths
   GET  /api/status               состояние демона, скорость, итоги
   GET  /api/monitor              история скорости и очередей, ошибки по дням, размеры баз
@@ -325,11 +326,12 @@ class App:
             n += 1
         return n
 
-    def noup_purge(self, paths):
-        """«Удалить везде»: файл уходит в корзину Диска (если он там есть) и стирается с устройства, запись о нём забывается.
-        Если облако не ответило, файл на устройстве остаётся и запись тоже: ничего не теряется наполовину."""
+    def _purge(self, paths, why, forget):
+        """Удалить везде: файл уходит в корзину Диска (если он там есть), стирается с устройства, записи о нём забываются
+        (forget(p) убирает его из списка вызывающего окна). Если облако не ответило, файл и записи остаются: ничего не теряется
+        наполовину. Папки, ставшие пустыми, тоже уходят в корзину, но только если Яндекс сам подтвердил, что они пусты."""
         eng, db = self.eng, self.eng.db
-        done, fails = 0, []
+        done, fails, dirs = 0, [], set()
         with self.lock:
             for raw in paths[:20000]:
                 p = norm(raw)
@@ -347,17 +349,42 @@ class App:
                 except OSError as e:
                     fails.append({"path": p, "msg": "в облаке удалено, на устройстве не удалось: %s" % e})
                     continue
-                db.noup_del(p)
+                forget(p)
                 db.local_del(p)
                 db.del_subtree(p)
                 try:
                     eng.prune(os.path.dirname(lp))
                 except OSError:
                     pass
-                eng.ev("удалён везде", p, "из списка «не выгружаются»")
+                eng.ev("удалён везде", p, why)
+                dirs.add(posixpath.dirname(p))
                 done += 1
+            cleaned = 0
+            for d in sorted(dirs, key=len, reverse=True):     # сначала глубокие
+                while d and d != "/":
+                    try:
+                        if eng.api.list_dir(d) != []:         # None (папки нет) и непустая: дальше вверх не идём
+                            break
+                        eng.api.trash(d)
+                    except Exception as e:
+                        log.warning("пустая папка %s не убрана: %s", d, e)
+                        break
+                    db.del_subtree(d)
+                    eng.ev("удалена пустая папка", d, why)
+                    cleaned += 1
+                    d = posixpath.dirname(d)
         self.cache.clear()
-        return {"done": done, "failed": fails[:50], "left": db.noup_count()}
+        return {"done": done, "failed": fails[:50], "dirs": cleaned}
+
+    def noup_purge(self, paths):
+        """«Удалить везде» в списке «не выгружаются»."""
+        r = self._purge(paths, "из списка «не выгружаются»", self.eng.db.noup_del)
+        r["left"] = self.eng.db.noup_count()
+        return r
+
+    def dlq_purge(self, paths):
+        """«Удалить совсем» в очереди скачивания."""
+        return self._purge(paths, "из очереди скачивания", self.eng.db.dlq_del)
 
     def noup_list(self, limit=20000):
         """Файлы, которые не выгружаются в облако (отмечены «не выгружать» или оставлены на устройстве после удаления в облаке)."""
@@ -1982,6 +2009,8 @@ def make_handler(app, user, password):
                     app.places_set(body["path"], body["dir"], bool(body.get("move", True)))
                 elif path == "/api/places/remove":
                     app.places_remove(body["path"], bool(body.get("move", True)))
+                elif path == "/api/dlq/purge":
+                    return self._send(200, app.dlq_purge(body.get("paths") or []))
                 elif path == "/api/noup_purge":
                     return self._send(200, app.noup_purge(body.get("paths") or []))
                 elif path == "/api/noup_back":

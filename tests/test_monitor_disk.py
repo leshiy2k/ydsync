@@ -133,6 +133,7 @@ class TestMonitor(_Srv):
         self.assertIn("s.upload.pending.new", html)
         self.assertIn("function fillTree(", html)
         self.assertIn("lgCopy", html)
+        self.assertIn("/api/dlq/purge", html)
         self.assertNotIn("byDir", html)          # pending - словарь, а не число
 
     def test_full_scan_attempts_are_recorded(self):
@@ -300,6 +301,46 @@ class TestArchiveCloudNames(Base):
         self.assertNotIn("disk", it)
 
 
+class TestDlqPurge(_Srv):
+    def post(self, path, body):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-YD": "1", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as r:
+            return json.loads(r.read())
+
+    def test_purge_from_queue_trashes_file_and_empty_folder(self):
+        db = self.eng.db
+        db.dlq_add([("/z/sub/f1.txt", "m1", 5, "2026-01-01T00:00:00+00:00"), ("/z/sub/f2.txt", "m2", 6, "2026-01-01T00:00:00+00:00"),
+                    ("/z/other/f3.txt", "m3", 7, "2026-01-01T00:00:00+00:00")])
+        calls = []
+        state = {"/z/sub": [], "/z": [{"name": "other"}]}              # sub опустела, в /z ещё есть other
+        with mock.patch.object(self.eng.api, "trash", lambda p: calls.append(p)), \
+                mock.patch.object(self.eng.api, "list_dir", lambda p: state.get(p, [{"name": "x"}])):
+            r = self.post("/api/dlq/purge", {"paths": ["/z/sub/f1.txt", "/z/sub/f2.txt"]})
+        self.assertEqual((r["done"], r["failed"], r["dirs"]), (2, [], 1))
+        self.assertEqual(calls, ["/z/sub/f1.txt", "/z/sub/f2.txt", "/z/sub"])   # /z не тронута: в ней ещё есть other
+        self.assertEqual([x["path"] for x in self.get("/api/dlq")["items"]], ["/z/other/f3.txt"])
+
+    def test_cloud_error_keeps_queue_record(self):
+        self.eng.db.dlq_add([("/z/f.txt", "m", 5, "2026-01-01T00:00:00+00:00")])
+
+        def boom(p):
+            raise RuntimeError("нет связи")
+        with mock.patch.object(self.eng.api, "trash", boom):
+            r = self.post("/api/dlq/purge", {"paths": ["/z/f.txt"]})
+        self.assertEqual((r["done"], len(r["failed"])), (0, 1))
+        self.assertEqual(len(self.get("/api/dlq")["items"]), 1)
+
+    def test_nonempty_or_unknown_folder_is_not_trashed(self):
+        self.eng.db.dlq_add([("/z/f.txt", "m", 5, "2026-01-01T00:00:00+00:00")])
+        calls = []
+        with mock.patch.object(self.eng.api, "trash", lambda p: calls.append(p)), \
+                mock.patch.object(self.eng.api, "list_dir", lambda p: None):     # папки в облаке нет
+            r = self.post("/api/dlq/purge", {"paths": ["/z/f.txt"]})
+        self.assertEqual((r["done"], r["dirs"]), (1, 0))
+        self.assertEqual(calls, ["/z/f.txt"])
+
+
 class TestNoUpPurge(_Srv):
     def mk(self, name, data=b"x"):
         lp = self.m("/a/" + name)
@@ -317,7 +358,8 @@ class TestNoUpPurge(_Srv):
     def test_purge_trashes_in_cloud_and_removes_locally(self):
         a, b = self.mk(".dropbox.attr"), self.mk("keep.txt")
         calls = []
-        with mock.patch.object(self.eng.api, "trash", lambda p: calls.append(p)):
+        with mock.patch.object(self.eng.api, "trash", lambda p: calls.append(p)), \
+                mock.patch.object(self.eng.api, "list_dir", lambda p: [{"name": "keep.txt"}]):
             r = self.post("/api/noup_purge", {"paths": ["/a/.dropbox.attr"]})
         self.assertEqual((r["done"], r["failed"], r["left"]), (1, [], 1))
         self.assertEqual(calls, ["/a/.dropbox.attr"])
