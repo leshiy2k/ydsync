@@ -132,6 +132,7 @@ class TestMonitor(_Srv):
         self.assertIn("async function loadMon(", html)
         self.assertIn("s.upload.pending.new", html)
         self.assertIn("function fillTree(", html)
+        self.assertIn("lgCopy", html)
         self.assertNotIn("byDir", html)          # pending - словарь, а не число
 
     def test_full_scan_attempts_are_recorded(self):

@@ -244,7 +244,7 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
       <input id="lgQ" placeholder="Текст (несколько слов: все сразу)" style="width:230px">
       <label class="meta" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="lgQuiet" checked style="width:auto">без статистики загрузки</label>
       <select id="lgN"><option>200</option><option selected>400</option><option>1000</option><option>3000</option></select>
-      <button id="lgClear">Сбросить</button><span class="meta" id="lgInfo"></span>
+      <button id="lgCopy" title="Скопировать показанные строки (с учётом фильтра)">Скопировать лог</button><button id="lgClear">Сбросить</button><span class="meta" id="lgInfo"></span>
     </div>
     <pre class="log" id="logbox"></pre></section>
 </main>
@@ -1947,6 +1947,9 @@ async function loadLog() {
   const qs = "n=" + $("lgN").value + "&level=" + $("lgLevel").value + "&quiet=" + ($("lgQuiet").checked ? 1 : 0)
     + "&q=" + encodeURIComponent($("lgQ").value.trim());
   const j = await api("/api/log?" + qs), b = $("logbox");
+  const sl = window.getSelection();
+  if (sl && !sl.isCollapsed && b.contains(sl.anchorNode)) return;   // идёт выделение: не перезаписываем текст, иначе оно слетает
+  window.lastLog = j.lines;
   const atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 30;
   b.textContent = j.lines.length ? j.lines.join("\n") : "Нет записей по такому фильтру.";
   $("lgInfo").textContent = "показано " + j.lines.length + ", в памяти " + j.total + ", из них предупреждений и ошибок " + j.errors;
@@ -2023,6 +2026,11 @@ async function loadMon() {
 $("mnReload").addEventListener("click", loadMon);
 $("mnSpan").addEventListener("change", loadMon);
 let lgTimer = null;
+$("lgCopy").addEventListener("click", async () => {
+  const t = (window.lastLog || []).join("\n");
+  if (!t) { toast("Нечего копировать"); return; }
+  if (await copyText(t)) toast("Скопировано строк: " + window.lastLog.length); else prompt("Скопируйте вручную (Ctrl+C):", t.slice(0, 4000));
+});
 function lgChanged() { clearTimeout(lgTimer); lgTimer = setTimeout(() => loadLog().then(() => { $("logbox").scrollTop = 1e9; }), 300); }
 for (const id of ["lgLevel", "lgQuiet", "lgN"]) $(id).addEventListener("change", lgChanged);
 $("lgQ").addEventListener("input", lgChanged);
