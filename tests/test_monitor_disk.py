@@ -249,5 +249,43 @@ class TestUploadDeleted(Base):
         self.assertNotIn("/a/big.bin", self.eng.active)
 
 
+class TestArchiveCloudNames(Base):
+    def test_windows_sanitized_names_show_cloud_names(self):
+        from ydsync import archive, names
+        eng = self.eng
+        eng.fs_win = True
+        day = "2026-12-29"
+        cp = '/видео/Ролик "Ракета": v3.mov'
+        comps = [names.sanitize_win(x) for x in cp.split("/") if x]
+        ap = os.path.join(eng.archive_root, day, *comps)
+        os.makedirs(os.path.dirname(ap))
+        open(ap, "wb").write(b"x")
+        eng.db.arch_put(ap, cp, "m" * 32, 1, 1.0)
+        d = archive.list_dir(eng, day + "/видео", fresh=True)
+        it = d["items"][0]
+        self.assertEqual(it["name"], 'Ролик "Ракета": v3.mov')
+        self.assertEqual(it["disk"], comps[-1])
+        self.assertNotEqual(it["name"], it["disk"])
+        # папка без собственной записи берёт имя из записи внутри
+        cp2 = '/a:b/f.txt'
+        ap2 = os.path.join(eng.archive_root, day, names.sanitize_win("a:b"), "f.txt")
+        os.makedirs(os.path.dirname(ap2))
+        open(ap2, "wb").write(b"y")
+        eng.db.arch_put(ap2, cp2, "n" * 32, 1, 1.0)
+        top = archive.list_dir(eng, day, fresh=True)["items"]
+        self.assertIn("a:b", [x["name"] for x in top])
+
+    def test_non_windows_names_unchanged(self):
+        from ydsync import archive
+        self.eng.fs_win = False
+        day = "2026-12-29"
+        ap = os.path.join(self.eng.archive_root, day, "f.txt")
+        os.makedirs(os.path.dirname(ap))
+        open(ap, "wb").write(b"x")
+        it = archive.list_dir(self.eng, day, fresh=True)["items"][0]
+        self.assertEqual(it["name"], "f.txt")
+        self.assertNotIn("disk", it)
+
+
 if __name__ == "__main__":
     unittest.main()

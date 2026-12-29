@@ -1,9 +1,12 @@
 """Просмотр локального архива (archive_root/ГГГГ-ММ-ДД/путь…) и восстановление файлов из него на устройство."""
 import logging
 import os
+import posixpath
 import threading
 import re
 import shutil
+
+from . import names as _names
 
 log = logging.getLogger("ydsync.archive")
 
@@ -221,6 +224,37 @@ def scan_all(eng, stop=None):
              st["dirs"], st["files"], st["hashed"], st["bytes"] / 1e9)
 
 
+def cloud_name(eng, rel, typ):
+    """Имя элемента архива так, как оно называется в облаке. В архив файлы кладутся с именем, подправленным для Windows
+    (запрещённые символы заменены), а облачный путь записан в таблице arch. None: имя на диске и есть облачное или оно неизвестно."""
+    if not eng.fs_win:
+        return None
+    parts = rel.split("/")
+    k = len(parts) - 1                               # parts[0] - дата, облачному пути соответствует parts[1:]
+    if k < 1:
+        return None
+    ap = os.path.join(eng.archive_root, *parts)
+    if typ == "file":
+        cp = eng.db.arch_get(ap)
+        if not cp:
+            return None
+        base = posixpath.basename(cp)
+        disk = parts[-1]
+        suffix = ""
+        m = _TS_SUFFIX.search(disk)
+        if m and not disk == _names.sanitize_win(base):
+            suffix = m.group(0)
+        return base + suffix if _names.sanitize_win(base) + suffix == disk else None
+    row = eng.db.arch_under(ap)                      # у папок своей записи нет: берём любую запись внутри
+    if not row:
+        return None
+    comps = [x for x in row.split("/") if x]
+    if len(comps) < k:
+        return None
+    c = comps[k - 1]
+    return c if _names.sanitize_win(c) == parts[-1] else None
+
+
 def list_dir(eng, rel="", fresh=False):
     """Содержимое папки архива: из индекса в базе; с диска только если папка ещё не читалась, помечена
     изменённой или запрошено обновление."""
@@ -233,8 +267,15 @@ def list_dir(eng, rel="", fresh=False):
         rows = [{"path": e[0], "type": e[1], "size": e[2], "mtime": e[3]} for e in (ents or [])]
     else:
         rows = eng.db.aidx_children(key)
-    out = [{"name": r["path"].rsplit("/", 1)[-1], "type": r["type"], "size": 0 if r["type"] == "dir" else r["size"],
-            "mtime": r["mtime"], "rel": r["path"]} for r in rows]
+    out = []
+    for r in rows:
+        disk = r["path"].rsplit("/", 1)[-1]
+        shown = cloud_name(eng, r["path"], r["type"]) or disk
+        it = {"name": shown, "type": r["type"], "size": 0 if r["type"] == "dir" else r["size"],
+              "mtime": r["mtime"], "rel": r["path"]}
+        if shown != disk:
+            it["disk"] = disk                        # как лежит на диске (подсказка)
+        out.append(it)
     out.sort(key=lambda x: (x["type"] != "dir", x["name"].casefold()), reverse=False)
     if not parts:                                    # корень: свежие даты сверху
         out.sort(key=lambda x: x["name"], reverse=True)

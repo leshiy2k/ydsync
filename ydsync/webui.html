@@ -1490,7 +1490,7 @@ const arParts = rel => rel ? rel.split("/") : [];
 function arAncestors(rel) { const ps = arParts(rel), out = [""]; for (let i = 1; i <= ps.length; i++) out.push(ps.slice(0, i).join("/")); return out; }
 async function arEnsure(rel) {
   if (arKids[rel]) return;
-  try { const j = await api("/api/archive?rel=" + encodeURIComponent(rel)); arKids[rel] = j.items.filter(i => i.type === "dir"); }
+  try { const j = await api("/api/archive?rel=" + encodeURIComponent(rel)); arKids[rel] = j.items.filter(i => i.type === "dir"); for (const i of j.items) if (i.disk) arDisk[i.rel] = i.disk; }
   catch (x) { arKids[rel] = []; }
 }
 function renderArTree() {
@@ -1505,6 +1505,7 @@ function renderArTree() {
     });
     const row = h("div", {class: "tn" + (rel === arRel ? " sel" : ""), style: "padding-left:" + (4 + depth * 16) + "px", title: rel || "Архив"},
       ar, h("span", {class: "st", text: "📁"}), h("span", {class: "nm", text: name}));
+    if (arDisk[rel]) row.title = (rel || "Архив") + "\nна диске: " + arDisk[rel];
     row.dataset.rel = rel;
     row.addEventListener("click", () => { arSetFocus("tree"); loadArchive(rel); });
     T.append(row);
@@ -1539,9 +1540,11 @@ async function loadArchive(rel, fresh) {
   for (const it of j.items) {
     const cb = h("input", {type: "checkbox"});
     cb.addEventListener("change", () => { if (cb.checked) arSel.add(it.rel); else arSel.delete(it.rel); updAr(); });
+    if (it.disk) arDisk[it.rel] = it.disk;
     const name = it.type === "dir" ? h("a", {href: "#", text: "📁 " + it.name, on: {click: ev => { ev.preventDefault(); loadArchive(it.rel); }}}) : h("a", {href: "/api/archive/file?rel=" + encodeURIComponent(it.rel), target: "_blank", text: "📄 " + it.name});
     const row = h("div", {class: "trow"}, cb, name, h("span", {class: "meta", text: it.type === "file" ? fmt(it.size) : ""}), h("span", {class: "meta", text: fmtDate(new Date(it.mtime * 1000).toISOString())}));
     row.dataset.rel = it.rel; row.dataset.type = it.type;
+    row.title = it.name + (it.disk ? "\nна диске: " + it.disk : "");
     if (it.type === "dir") row.addEventListener("dblclick", () => loadArchive(it.rel));
     L.append(row);
   }
@@ -1560,6 +1563,7 @@ async function arAct(what) {
 // клавиатура, как на вкладке «Папки»: в дереве ↑↓ по папкам, →← развернуть и свернуть; в списке ↑↓ по строкам, пробел отмечает
 let arFocus = "list", arCur = -1;
 function arSetFocus(w) { arFocus = w; $("artree").classList.toggle("kact", w === "tree"); $("arlist").classList.toggle("kact", w === "list"); }
+const arDisk = {};          // rel -> имя на диске, если оно отличается от облачного (для подсказки)
 const arRows = () => [...$("arlist").children].filter(r => r.dataset && r.dataset.rel !== undefined && r.classList.contains("trow"));
 function arSetCur(i) {
   const rs = arRows();

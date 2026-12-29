@@ -727,6 +727,12 @@ class DB:
         rows = self.q("SELECT path FROM arch WHERE apath=?", (apath,), fresh=False)
         return rows[0]["path"] if rows else None
 
+    def arch_under(self, apath: str):
+        """Облачный путь любой записи архива внутри папки apath или None."""
+        lo, hi = sub_range(apath)
+        rows = self.q("SELECT path FROM arch WHERE apath>=? AND apath<? LIMIT 1", (lo, hi), fresh=False)
+        return rows[0]["path"] if rows else None
+
     def arch_del_prefix(self, prefix: str):
         lo, hi = sub_range(prefix)
         self.x("DELETE FROM arch WHERE apath>=? AND apath<?", (lo, hi))
