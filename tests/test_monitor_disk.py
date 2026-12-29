@@ -91,6 +91,9 @@ class TestMonitor(Base):
             self.assertIn(k, j)
         self.assertEqual({f["name"] for f in j["db"]}, {"cloud.db", "state.db", "events.db"})
         mon = self.app.mon
+        mon._stop.set()
+        time.sleep(0.2)
+        mon._last = None
         mon.sample(now=1000.0)                                   # первый замер только запоминает счётчики
         self.eng.bytes_done += 3_000_000
         self.eng.up_bytes += 1_000_000
@@ -117,6 +120,9 @@ class TestMonitor(Base):
         self.assertIn("s.upload.pending.new", html)          # pending - словарь, а не число
 
     def test_sample_upload_queue_is_a_number(self):
+        self.app.mon._stop.set()                 # фоновый поток не мешает ручным замерам
+        time.sleep(0.2)
+        self.app.mon._last = None
         self.app.mon.sample(now=1000.0)
         self.eng.bytes_done += 1
         s = self.app.mon.sample(now=1060.0)
