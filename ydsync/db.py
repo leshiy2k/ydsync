@@ -586,8 +586,10 @@ class DB:
         return bool(self.q("SELECT 1 FROM dlq WHERE path=? LIMIT 1", (p,), fresh=False))
 
     def dlq_next(self, pos: int, n: int):
-        return self.q("SELECT rowid rid,path,md5,size,modified FROM dlq WHERE rowid>? ORDER BY rowid LIMIT ?",
-                      (pos, n), fresh=False)
+        # отдельное соединение потока, без общей блокировки: каждый поток-скачиватель дёргает это постоянно, а при загруженном
+        # обходе (GIL) даже 20 строк под общей блокировкой растягивались до 4 с и держали остальных
+        return self.qr("SELECT rowid rid,path,md5,size,modified FROM dlq WHERE rowid>? ORDER BY rowid LIMIT ?",
+                       (pos, n), fresh=False)
 
     def dlq_del(self, p: str) -> None:
         self.x("DELETE FROM dlq WHERE path=?", (p,))
