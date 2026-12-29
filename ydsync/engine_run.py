@@ -1,4 +1,5 @@
 """Engine: рабочие циклы: чтение всего диска, цикл синхронизации, слежение, демон, отчёт о состоянии."""
+import json
 import os
 import threading
 import time
@@ -56,7 +57,22 @@ class RunMixin(_Base):
         log.info("весь диск прочитан: индекс готов для поиска")
 
     # ---------- циклы ----------
+    def note_full(self, result, started):
+        """Журнал попыток полного обхода (последние 20, переживает перезапуск): когда начат, сколько шёл, чем кончился."""
+        try:
+            rows = json.loads(self.db.meta_get("full_attempts") or "[]")
+        except (TypeError, ValueError):
+            rows = []
+        now = time.time()
+        rows.append({"start": int(started), "end": int(now), "result": result, "errors": self.errors,
+                     "dirs": self.dirs_done, "files": self.scan_files})
+        try:
+            self.db.meta_set("full_attempts", json.dumps(rows[-20:]))
+        except Exception:
+            log.debug("не записал журнал попыток обхода", exc_info=True)
+
     def cycle(self, full=False, force=False):
+        full_started = time.time()
         self.errors = 0
         self.fatal = None
         self.pending_files = self.pending_bytes = 0
@@ -136,7 +152,11 @@ class RunMixin(_Base):
             self.db.meta_set("walk_start", 0)               # проход завершён целиком
             self.recheck_arm(walk_started)
             log.info("полный обход облака завершён")
+            self.note_full("завершён", full_started)
         elif full:
+            why = ("прерван" if self.interrupt.is_set() else "критическая ошибка: %s" % self.fatal if self.fatal
+                   else "ошибки (%d)" % self.errors)
+            self.note_full(why, full_started)
             log.info("полный обход не завершён (ошибок: %d, прерван: %s, критическая ошибка: %s): отметка не ставится, продолжу",
                      self.errors, self.interrupt.is_set(), bool(self.fatal))
         if not self.dry and not self.interrupt.is_set() and (full or time.time() - self._compact_at >= 600):
@@ -315,6 +335,7 @@ class RunMixin(_Base):
                 self.wake.wait(1)
                 self.wake.clear()
             self.phase = "проверка"
+            full_due, full_started_at = False, time.time()
             try:
                 if not self.api.store.token():
                     # токена нет (первый запуск): не долбим API, ждём входа через веб-интерфейс
@@ -350,6 +371,7 @@ class RunMixin(_Base):
                            or any(t["state"] != "готово" for t in self.prio)
                            or (self.cfg.get("upload_enabled") and self.up.should_run()))
                 if full_due or changed or retry:
+                    full_started_at = time.time()
                     log.info("цикл: %s", "полный" if full_due else "быстрый")
                     self.in_cycle = True
                     self.cycle_active = True
@@ -366,9 +388,13 @@ class RunMixin(_Base):
             except ApiError as e:
                 log.error("%s", e)
                 retry = True
-            except Exception:
+                if full_due:
+                    self.note_full("сбой: %s" % e, full_started_at)
+            except Exception as e:
                 log.exception("ошибка цикла")
                 retry = True
+                if full_due:
+                    self.note_full("сбой: %s: %s" % (type(e).__name__, e), full_started_at)
             self.phase = "ожидание"
             try:
                 self.maybe_watch()

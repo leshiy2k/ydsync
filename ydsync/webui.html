@@ -234,8 +234,8 @@ pre.log{background:var(--card);border:1px solid var(--line);border-radius:10px;p
     </div></div></section>
   <section id="tab-mon" style="display:none"><div class="pane" style="padding:8px 0">
     <div class="xtool"><label class="meta">Период <select id="mnSpan"><option value="60">1 час</option><option value="360">6 часов</option><option value="1440" selected>24 часа</option></select></label><button id="mnReload">Обновить</button><span class="meta" id="mnMsg"></span></div>
-    <div id="mnCards" style="display:flex;gap:8px;flex-wrap:wrap;flex:none;margin:6px 0"></div>
-    <div class="list" style="flex:none;padding:6px 10px;margin-bottom:8px"><div class="meta" style="margin-bottom:2px">Скорость, МБ/с: <b style="color:var(--acc)">скачивание</b>, <b style="color:var(--ok)">выгрузка</b>. История только с запуска демона.</div><canvas id="mnChart" height="130" style="width:100%;height:130px;display:block"></canvas></div>
+    <div id="mnCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:6px;flex:none;margin:6px 0"></div>
+    <div class="list" style="flex:none;padding:6px 10px;margin-bottom:8px"><div class="meta" style="margin-bottom:2px">Скорость, МБ/с: <b style="color:var(--acc)">скачивание</b>, <b style="color:var(--ok)">выгрузка</b>. История только с запуска демона.</div><canvas id="mnChart" height="110" style="width:100%;height:110px;display:block"></canvas></div>
     <div id="mnList" class="list scroll" style="padding:6px 12px"></div>
   </div></section>
   <section id="tab-log" style="display:none">
@@ -1937,10 +1937,10 @@ let monTimer = null;
 const esc = x => String(x).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
 const monDur = s => s >= 3600 ? Math.round(s / 3600) + " ч" : s >= 60 ? Math.round(s / 60) + " мин" : Math.round(s) + " с";
 function monCard(t, v, cls) {
-  return '<div class="list" style="padding:6px 12px;min-width:150px"><div class="meta">' + t + '</div><div style="font-weight:650;font-size:17px" class="' + (cls || "") + '">' + v + '</div></div>';
+  return '<div class="list" style="padding:4px 8px;min-width:0"><div class="meta" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + t + '">' + t + '</div><div style="font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(v) + '" class="' + (cls || "") + '">' + v + '</div></div>';
 }
 function monChart(samples) {
-  const cv = $("mnChart"), w = cv.clientWidth, h = 130, dpr = window.devicePixelRatio || 1;
+  const cv = $("mnChart"), w = cv.clientWidth, h = 110, dpr = window.devicePixelRatio || 1;
   cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
   const g = cv.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
   const st = getComputedStyle(document.documentElement), col = n => st.getPropertyValue(n).trim();
@@ -1972,12 +1972,12 @@ async function loadMon() {
   const cards = [
     monCard("Скачивание сейчас", fmt(s.speed_bps) + "/с"), monCard("Скачивание, среднее", fmt(avg("dl")) + "/с"),
     monCard("Выгрузка, среднее", fmt(avg("up")) + "/с"),
-    monCard("В очереди на скачивание", s.queue.files + " файлов, " + fmt(s.queue.bytes)),
-    monCard("В очереди на выгрузку", s.upload.enabled ? "новых " + s.upload.pending.new + ", изменённых " + s.upload.pending.mod + ", удалённых " + s.upload.pending.gone : "выключена"),
-    monCard("Свободно (минимум по разделам)", minFree === null ? "—" : fmt(minFree), minFree !== null && minFree < j.disk.min_free ? "bad" : ""),
+    monCard("Очередь скачивания", s.queue.files + " ф., " + fmt(s.queue.bytes)),
+    monCard("Очередь выгрузки (нов./изм./удал.)", s.upload.enabled ? s.upload.pending.new + " / " + s.upload.pending.mod + " / " + s.upload.pending.gone : "выключена"),
+    monCard("Свободно (минимум)", minFree === null ? "—" : fmt(minFree), minFree !== null && minFree < j.disk.min_free ? "bad" : ""),
     monCard("Не скачались (❌)", String(j.failed), j.failed ? "bad" : ""),
     monCard("Полный обход", lf ? monDur(age) + " назад" : "ещё не было", due ? "bad" : ""),
-    monCard("Запросы к API: 429 / 5xx / сеть", j.api["429"] + " / " + j.api["5xx"] + " / " + j.api.net),
+    monCard("API: 429 / 5xx / сеть", j.api["429"] + " / " + j.api["5xx"] + " / " + j.api.net),
   ];
   $("mnCards").innerHTML = cards.join("");
   monChart(sm);
@@ -1987,6 +1987,12 @@ async function loadMon() {
   rows.push("<h4 style='margin:10px 0 4px'>Ошибки и предупреждения по дням (с запуска демона)</h4>");
   if (!j.errors_by_day.length) rows.push('<div class="meta">Нет.</div>');
   for (const d of j.errors_by_day) rows.push('<div class="hrow" style="grid-template-columns:120px 1fr"><div>' + d.day + "</div><div>ошибок " + d.err + ", предупреждений " + d.warn + "</div></div>");
+  rows.push("<h4 style='margin:10px 0 4px'>Попытки полного обхода (последние 20)</h4>");
+  if (!j.full_attempts.length) rows.push('<div class="meta">Записей ещё нет: появятся после первой попытки с этой версии.</div>');
+  for (const a of j.full_attempts) rows.push('<div class="hrow" style="grid-template-columns:175px 70px minmax(0,1fr)"><div>' + new Date(a.start * 1000).toLocaleString() + "</div><div>" + monDur(a.end - a.start) + '</div><div class="p" title="' + esc(a.result) + '">' + esc(a.result) + ", ошибок " + a.errors + ", папок " + a.dirs + ", файлов " + a.files + "</div></div>");
+  rows.push("<h4 style='margin:10px 0 4px'>Последние ошибки и предупреждения (с запуска демона)</h4>");
+  if (!j.recent.length) rows.push('<div class="meta">Нет.</div>');
+  for (const r of j.recent) rows.push('<div class="hrow" style="grid-template-columns:175px 70px minmax(0,1fr)"><div>' + new Date(r.t * 1000).toLocaleString() + "</div><div>" + r.lvl + '</div><div class="p" title="' + esc(r.msg) + '">' + esc(r.msg) + "</div></div>");
   rows.push("<h4 style='margin:10px 0 4px'>Базы данных</h4>");
   for (const f of j.db) rows.push('<div class="hrow" style="grid-template-columns:120px 1fr"><div>' + f.name + "</div><div>файл " + fmt(f.size) + ", журнал WAL " + fmt(f.wal) + "</div></div>");
   rows.push("<h4 style='margin:10px 0 4px'>Обход облака</h4>");

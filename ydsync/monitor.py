@@ -1,5 +1,6 @@
 """Панель мониторинга: история скорости и очередей, ошибки по дням, размеры баз. Данные только в памяти (с запуска демона)."""
 import collections
+import json
 import logging
 import os
 import threading
@@ -17,6 +18,7 @@ class _Counter(logging.Handler):
     def __init__(self):
         super().__init__(level=logging.WARNING)
         self.days: collections.OrderedDict = collections.OrderedDict()      # "ГГГГ-ММ-ДД" -> [предупреждений, ошибок]
+        self.last: collections.deque = collections.deque(maxlen=15)         # последние предупреждения и ошибки с текстом
         self.lk = threading.Lock()
 
     def emit(self, rec):
@@ -25,6 +27,8 @@ class _Counter(logging.Handler):
             with self.lk:
                 v = self.days.setdefault(d, [0, 0])
                 v[1 if rec.levelno >= logging.ERROR else 0] += 1
+                self.last.append({"t": int(rec.created), "lvl": "ошибка" if rec.levelno >= logging.ERROR else "предупр.",
+                                  "msg": rec.getMessage()[:300]})
                 while len(self.days) > DAYS:
                     self.days.popitem(last=False)
         except Exception:
@@ -89,6 +93,7 @@ class Monitor:
         app, eng = self.app, self.app.eng
         with self.counter.lk:
             days = [{"day": k, "warn": v[0], "err": v[1]} for k, v in reversed(self.counter.days.items())]
+            recent = list(reversed(self.counter.last))
         files = []
         for nm, p in (("cloud.db", app.db.path), ("state.db", app.db.state_path), ("events.db", app.db.events_path)):
             row = {"name": nm, "size": 0, "wal": 0}
@@ -106,7 +111,11 @@ class Monitor:
         except (TypeError, ValueError):
             lf = 0.0
         cfg = app.cfg
-        return {"samples": list(self.samples), "step": STEP, "since": int(self.started), "errors_by_day": days,
+        try:
+            attempts = list(reversed(json.loads(app.db.meta_get("full_attempts") or "[]")))
+        except (TypeError, ValueError):
+            attempts = []
+        return {"recent": recent, "full_attempts": attempts, "samples": list(self.samples), "step": STEP, "since": int(self.started), "errors_by_day": days,
                 "db": files, "disk": app._disk_info(),
                 "scan": {"last_full": lf, "every_h": int(cfg.get("full_scan_hours") or 0), "phase": eng.phase,
                          "dirs_done": eng.dirs_done, "scan_files": eng.scan_files},

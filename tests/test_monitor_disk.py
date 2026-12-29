@@ -119,6 +119,31 @@ class TestMonitor(Base):
         self.assertIn("async function loadMon(", html)
         self.assertIn("s.upload.pending.new", html)          # pending - словарь, а не число
 
+    def test_full_scan_attempts_are_recorded(self):
+        self.eng.note_full("завершён", time.time() - 90)
+        self.eng.errors = 2
+        self.eng.note_full("ошибки (2)", time.time() - 10)
+        a = self.get("/api/monitor")["full_attempts"]
+        self.assertEqual([x["result"] for x in a], ["ошибки (2)", "завершён"])      # новые сверху
+        self.assertEqual(a[0]["errors"], 2)
+        for i in range(25):
+            self.eng.note_full("прерван", time.time())
+        self.assertEqual(len(self.get("/api/monitor")["full_attempts"]), 20)
+
+    def test_cycle_full_with_error_records_attempt(self):
+        self.fake.put("/a/x.txt", b"x")
+        self.rules("+ /a\n")
+        with mock.patch.object(self.eng.api, "fetch", side_effect=OSError(errno.ENOSPC, "full")):
+            self.eng.cycle(full=True)
+        a = self.get("/api/monitor")["full_attempts"]
+        self.assertTrue(a and a[0]["result"] != "завершён")
+
+    def test_recent_errors_have_text(self):
+        import logging
+        logging.getLogger("ydsync").error("тестовая ошибка обхода")
+        r = self.get("/api/monitor")["recent"]
+        self.assertEqual(r[0]["msg"], "тестовая ошибка обхода")
+
     def test_sample_upload_queue_is_a_number(self):
         self.app.mon._stop.set()                 # фоновый поток не мешает ручным замерам
         time.sleep(0.2)
