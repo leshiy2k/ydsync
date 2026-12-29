@@ -87,6 +87,16 @@ class _Srv(Base):
             return json.loads(r.read())
 
 
+class TestCopiesIndex(unittest.TestCase):
+    def test_query_uses_partial_index(self):
+        from ydsync import db as _db
+        import sqlite3
+        c = sqlite3.connect(":memory:")
+        c.executescript(_db.SCHEMA_CLOUD)
+        plan = c.execute("EXPLAIN QUERY PLAN SELECT path FROM nodes WHERE type='file' AND path LIKE '% (облако до замены %'").fetchall()
+        self.assertIn("nodes_copies", str(plan))
+
+
 class TestMonitor(_Srv):
     def test_monitor_endpoint_and_samples(self):
         j = self.get("/api/monitor")

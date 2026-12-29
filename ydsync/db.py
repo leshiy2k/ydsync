@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS nodes(
   path TEXT PRIMARY KEY, parent TEXT, type TEXT, md5 TEXT, size INTEGER, modified TEXT);
 CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parent);
 CREATE INDEX IF NOT EXISTS nodes_dirs ON nodes(path) WHERE type='dir';
+-- Частичный индекс для суточной очистки копий «облако до замены»: без него LIKE '% …' читает всю таблицу (на 376 тыс. файлов ~11 с под блокировкой базы).
+-- Условие должно совпадать с запросом в engine_archive.clean_conflict_copies дословно.
+CREATE INDEX IF NOT EXISTS nodes_copies ON nodes(path) WHERE type='file' AND path LIKE '% (облако до замены %';
 CREATE TABLE IF NOT EXISTS dirs(
   path TEXT PRIMARY KEY, scanned REAL DEFAULT 0, hot_until REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS links(path TEXT PRIMARY KEY, parent TEXT, url TEXT);
