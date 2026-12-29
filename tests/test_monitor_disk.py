@@ -120,7 +120,9 @@ class TestMonitor(_Srv):
             html = r.read().decode("utf-8")
         self.assertIn('data-t="mon"', html)
         self.assertIn("async function loadMon(", html)
-        self.assertIn("s.upload.pending.new", html)          # pending - словарь, а не число
+        self.assertIn("s.upload.pending.new", html)
+        self.assertIn("function fillTree(", html)
+        self.assertNotIn("byDir", html)          # pending - словарь, а не число
 
     def test_full_scan_attempts_are_recorded(self):
         self.eng.note_full("завершён", time.time() - 90)
