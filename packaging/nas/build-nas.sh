@@ -77,6 +77,6 @@ install -m 755 packaging/nas/adm/start-stop.sh packaging/nas/adm/post-install.sh
 rsvg-convert -w 90 -h 90 packaging/ydsync.svg -o "$D/CONTROL/icon.png"
 install -m 644 packaging/nas/adm/description.txt "$D/CONTROL/description.txt"
 # список изменений для App Central: последний раздел CHANGELOG.md
-awk '/^## /{n++} n==1' CHANGELOG.md > "$D/CONTROL/changelog.txt"
+awk '/^## /{n++} n==1' CHANGELOG.md | sed -e 's/^## //' -e 's/`//g' > "$D/CONTROL/changelog.txt"
 test -s "$D/CONTROL/changelog.txt"
 python3 packaging/nas/mk_apk.py "$D" "$OUT/ydsync_${VER}_x86-64.apk"
