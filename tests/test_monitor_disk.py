@@ -114,6 +114,13 @@ class TestMonitor(Base):
             html = r.read().decode("utf-8")
         self.assertIn('data-t="mon"', html)
         self.assertIn("async function loadMon(", html)
+        self.assertIn("s.upload.pending.new", html)          # pending - словарь, а не число
+
+    def test_sample_upload_queue_is_a_number(self):
+        self.app.mon.sample(now=1000.0)
+        self.eng.bytes_done += 1
+        s = self.app.mon.sample(now=1060.0)
+        self.assertIsInstance(s["upq"], int)
 
 
 if __name__ == "__main__":

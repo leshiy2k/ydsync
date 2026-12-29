@@ -81,7 +81,7 @@ class Monitor:
             return None
         dt = now - prev[0]
         s = {"t": int(now), "dl": max(0.0, (dl - prev[1]) / dt), "up": max(0.0, (up - prev[2]) / dt),
-             "qf": q[0], "qb": q[1], "upq": eng.up.pending, "free": min(free) if free else None}
+             "qf": q[0], "qb": q[1], "upq": sum(eng.up.pending.values()), "free": min(free) if free else None}
         self.samples.append(s)
         return s
 

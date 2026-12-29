@@ -1973,7 +1973,7 @@ async function loadMon() {
     monCard("Скачивание сейчас", fmt(s.speed_bps) + "/с"), monCard("Скачивание, среднее", fmt(avg("dl")) + "/с"),
     monCard("Выгрузка, среднее", fmt(avg("up")) + "/с"),
     monCard("В очереди на скачивание", s.queue.files + " файлов, " + fmt(s.queue.bytes)),
-    monCard("В очереди на выгрузку", s.upload.enabled ? String(s.upload.pending) : "выключена"),
+    monCard("В очереди на выгрузку", s.upload.enabled ? "новых " + s.upload.pending.new + ", изменённых " + s.upload.pending.mod + ", удалённых " + s.upload.pending.gone : "выключена"),
     monCard("Свободно (минимум по разделам)", minFree === null ? "—" : fmt(minFree), minFree !== null && minFree < j.disk.min_free ? "bad" : ""),
     monCard("Не скачались (❌)", String(j.failed), j.failed ? "bad" : ""),
     monCard("Полный обход", lf ? monDur(age) + " назад" : "ещё не было", due ? "bad" : ""),
