@@ -121,11 +121,21 @@ def build(args, need_api=True, dry=False):
         logging.getLogger("ydsync").info("Windows: пути длиннее %d знаков открываются в форме \\\\?\\ (win_long_paths)", longpath.LIMIT)
     os.makedirs(cfg["state_dir"], exist_ok=True)
     sd = cfg["state_dir"]
+    slog = logging.getLogger("ydsync")
+    if getattr(args, "cmd", "") == "daemon":
+        setup_file_log(cfg)                       # журнал открываем до базы: после обрыва её открытие может идти долго
+        slog.info("старт: открываю базы (после принудительной остановки это может занять минуту и больше)")
+    t0 = time.time()
     db = DB(os.path.join(sd, "cloud.db"), cfg.get("db_cache_mb", 64), os.path.join(sd, "state.db"),
             os.path.join(sd, "events.db"), legacy=os.path.join(sd, "ydsync.db"))
+    t1 = time.time()
     sel = Selection(os.path.join(cfg["state_dir"], "selection.txt"))
+    t2 = time.time()
     api = Api(cfg) if need_api else None
-    return cfg, db, sel, Engine(cfg, db, api, sel, dry=dry)
+    eng = Engine(cfg, db, api, sel, dry=dry)
+    if getattr(args, "cmd", "") == "daemon":
+        slog.info("старт: базы открыты за %.1f с, список выбора за %.1f с, движок за %.1f с", t1 - t0, t2 - t1, time.time() - t2)
+    return cfg, db, sel, eng
 
 
 def auth_cmd(args):
@@ -277,7 +287,6 @@ def main(argv=None):
             print("к загрузке: %d файлов, %s" % (eng.pending_files, human(eng.pending_bytes)))
         return 0 if ok else 1
     if args.cmd == "daemon":
-        setup_file_log(cfg)
         _daemon_marker(cfg)
         try:                                    # диагностика: docker kill -s USR1 ydsync -> стеки всех потоков в лог
             import faulthandler
