@@ -1,6 +1,7 @@
 """Панель мониторинга (0.48.0) и поведение при заполнении диска."""
 import errno
 import json
+import urllib.error
 import os
 import sys
 import time
@@ -69,7 +70,7 @@ class TestDiskFull(Base):
         self.assertEqual(len(calls), 4)
 
 
-class TestMonitor(Base):
+class _Srv(Base):
     def setUp(self):
         super().setUp()
         self.cfg.update(web_host="127.0.0.1", web_port=0, poll_seconds=1)
@@ -85,6 +86,8 @@ class TestMonitor(Base):
         with urllib.request.urlopen(self.url + path) as r:
             return json.loads(r.read())
 
+
+class TestMonitor(_Srv):
     def test_monitor_endpoint_and_samples(self):
         j = self.get("/api/monitor")
         for k in ("samples", "errors_by_day", "db", "disk", "scan", "failed", "api"):
@@ -152,6 +155,98 @@ class TestMonitor(Base):
         self.eng.bytes_done += 1
         s = self.app.mon.sample(now=1060.0)
         self.assertIsInstance(s["upq"], int)
+
+
+class TestReveal(_Srv):
+    """Показать в проводнике: запуск файлового менеджера подменяется, проверяются пути и ограничения."""
+
+    def post(self, path, body):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"X-YD": "1", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_status_flag_follows_platform(self):
+        with mock.patch("ydsync.reveal.available", return_value=True):
+            self.assertTrue(self.get("/api/status")["reveal"])
+        with mock.patch("ydsync.reveal.available", return_value=False):
+            self.assertFalse(self.get("/api/status")["reveal"])
+
+    def test_reveal_existing_file_and_folder(self):
+        d = os.path.join(self.cfg["mirror_root"], "a")
+        os.makedirs(d)
+        f = os.path.join(d, "f.txt")
+        open(f, "w").close()
+        with mock.patch("ydsync.reveal.available", return_value=True), mock.patch("ydsync.reveal.show", return_value=None) as sh:
+            self.assertEqual(self.post("/api/reveal", {"path": "/a/f.txt"})[0], 200)
+            self.assertEqual(self.post("/api/reveal", {"path": "/a"})[0], 200)
+        self.assertEqual([c.args[0] for c in sh.call_args_list], [f, d])
+
+    def test_missing_local_copy_gives_error_and_traversal_is_refused(self):
+        with mock.patch("ydsync.reveal.available", return_value=True):
+            code, j = self.post("/api/reveal", {"path": "/a/нет.txt"})
+            self.assertEqual(code, 400)
+            self.assertIn("нет на этом компьютере", j["error"])
+            self.assertEqual(self.post("/api/reveal", {"path": "/a/../../etc"})[0], 400)
+
+    def test_refused_without_desktop(self):
+        with mock.patch("ydsync.reveal.available", return_value=False), mock.patch("ydsync.reveal.show") as sh:
+            self.assertEqual(self.post("/api/reveal", {"path": "/a"})[0], 403)
+        sh.assert_not_called()
+
+    def test_commands_per_platform(self):
+        from ydsync import reveal
+        with mock.patch.object(reveal.sys, "platform", "win32"):
+            c = reveal.command("C:/x/a b.txt")
+            self.assertTrue(c[0][0].startswith('explorer /select,"') and c[0][0].endswith('a b.txt"'))
+        with mock.patch.object(reveal.sys, "platform", "darwin"):
+            self.assertEqual(reveal.command("/x/a")[0][0], ["open", "-R", "/x/a"])
+        with mock.patch.object(reveal.sys, "platform", "linux"), mock.patch("shutil.which", return_value="/usr/bin/dbus-send"):
+            c = reveal.command("/x/a b")
+            self.assertIn("array:string:file:///x/a%20b", c[0][0])
+            self.assertEqual(c[-1][0], ["xdg-open", "/x"])
+
+    def test_show_falls_back_to_next_command(self):
+        from ydsync import reveal
+        calls = []
+
+        class R:
+            def __init__(self, rc):
+                self.returncode, self.stderr = rc, b"boom"
+
+        def run(cmd, **k):
+            calls.append(cmd[0])
+            return R(1 if cmd[0] == "dbus-send" else 0)
+        with mock.patch.object(reveal.sys, "platform", "linux"), mock.patch("shutil.which", return_value="/x"), \
+                mock.patch("subprocess.run", run), mock.patch("os.path.lexists", return_value=True):
+            self.assertIsNone(reveal.show("/x/a"))
+        self.assertEqual(calls, ["dbus-send", "xdg-open"])
+
+
+class TestUploadDeleted(Base):
+    def test_upload_stops_when_file_removed_mid_transfer(self):
+        lp = self.m("/a/big.bin")
+        os.makedirs(os.path.dirname(lp))
+        open(lp, "wb").write(b"x" * 5000)
+        sent = []
+
+        def put(href, path, size, progress=None, cancel=None):
+            for i in range(1, 6):
+                progress(i * 1000)
+                sent.append(i)
+                if i == 2:
+                    os.remove(lp)
+                time.sleep(2.1)                      # проверка наличия файла идёт не чаще раза в 2 с
+        with mock.patch.object(self.eng.api, "put_file", put), \
+                mock.patch.object(self.eng.api, "upload_href", return_value="http://h"), \
+                mock.patch.object(self.eng.api, "ensure_dirs"):
+            res = self.eng.up.upload_one("/a/big.bin", lp, False)
+        self.assertIsNone(res)
+        self.assertLess(len(sent), 5)                # не досылали до конца
+        self.assertNotIn("/a/big.bin", self.eng.active)
 
 
 if __name__ == "__main__":

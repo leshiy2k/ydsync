@@ -1034,10 +1034,22 @@ class Uploader:
                 return self._exists_in_cloud(p, lp, st, md5)
             act = eng.active.get(p)
 
+            chk = [time.time()]
+
             def prog(n):
                 if act is not None:
                     act["done"] = n
-            resumed = self._put_with_resume(p, lp, size, href, act, prog, md5)
+                if time.time() - chk[0] >= 2:
+                    chk[0] = time.time()
+                    if not os.path.lexists(lp):
+                        raise Cancelled()                    # файл удалили или унесли, пока он выгружался: дальше слать нечего
+            try:
+                resumed = self._put_with_resume(p, lp, size, href, act, prog, md5)
+            except Cancelled:
+                log.info("выгрузка %s прекращена: файла на устройстве больше нет", p)
+                self.pending_paths.discard(p)
+                self.pending_ver += 1
+                return None
 
             def fetch_meta():
                 m = None
@@ -1057,7 +1069,15 @@ class Uploader:
             if not meta or meta.get("md5") != md5:
                 raise RuntimeError("после выгрузки не сошёлся md5: " + p)
             eng.db.node_put_now((p, posixpath.dirname(p) or "/", "file", meta["md5"], meta.get("size"), meta.get("modified")))
-            st2 = os.stat(lp)
+            try:
+                st2 = os.stat(lp)
+            except FileNotFoundError:
+                log.warning("файл %s удалён во время выгрузки; в облаке осталась его копия", p)
+                eng.db.noup_del(p)
+                self.protect.discard(p)
+                self.pending_paths.discard(p)
+                self.pending_ver += 1
+                return None
             if st2.st_size == size and st2.st_mtime_ns == st.st_mtime_ns and getattr(st2, "st_ino", 0) == getattr(st, "st_ino", 0):
                 from .engine import parse_ts
                 ts = parse_ts(meta.get("modified"))

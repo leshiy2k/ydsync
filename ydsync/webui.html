@@ -355,6 +355,7 @@ async function refreshStatus() {
   try { s = await api("/api/status"); } catch (e) { if (!window.restarting) $("phase").textContent = "нет связи с демоном"; return; }
   if (window.restarting) return;
   window.onUnselect = s.on_unselect;
+  window.canReveal = !!s.reveal;
   if (window.pageBoot === undefined) window.pageBoot = s.boot;
   $("ver").textContent = s.version ? "v" + s.version : "";
   // страница, открытая до обновления, содержит старый скрипт: после перезапуска демона на новой версии перечитываем её сами
@@ -1211,6 +1212,9 @@ async function healMissing(p) {
 }
 
 // --- действия ---
+async function revealEntry(e) {
+  try { await api("/api/reveal", {path: e.path}); } catch (x) { alert(x.message); }
+}
 function openEntry(e) { if (e.type === "dir") go(e.path); else if (!e.local_only) openFile(e); }
 function setClip(mode, es) { clip = {mode, paths: es.map(e => e.path)}; renderList(); }
 async function doPaste(dest) {
@@ -1375,6 +1379,7 @@ function showMenu(x, y, es) {
   const n = es.length, e = es[0], loc = es.some(z => z.local_only), menu = [];
   const sfx = n > 1 ? " (" + n + ")" : "";
   if (n === 1) menu.push(["Открыть", () => openEntry(e), false]);
+  if (n === 1 && window.canReveal) menu.push([navigator.platform.startsWith("Mac") ? "Показать в Finder" : "Показать в проводнике", () => revealEntry(e), false]);
   if (es.some(z => z.fail || z.failed)) menu.push(["Повторить скачивание ❌" + sfx, () => retryItems(es.filter(z => z.fail || z.failed).map(z => z.path)), false]);
   if (n) {
     menu.push(["Скачать" + sfx + " — вне очереди", () => downloadNow(es.map(z => z.path)), loc]);

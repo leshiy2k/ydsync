@@ -43,6 +43,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .updater import Updater
 from .monitor import Monitor
+from . import reveal as _reveal
 from . import config as cfgmod
 from . import autostart
 from . import mover
@@ -1544,6 +1545,20 @@ class App:
             self._dv = (time.time(), v)
         return v
 
+    def reveal(self, path):
+        """Показать файл или папку в файловом менеджере этого компьютера: папка пути берётся из зеркала, а для открытых из облака файлов из их кэша."""
+        p = norm(path)
+        if p == "/":
+            lp = self.eng.local_path("/")
+        else:
+            lp = self.eng.local_path(p)
+            if not os.path.lexists(lp):
+                cp = self.eng.cache_path(p)
+                lp = cp if os.path.lexists(cp) else lp
+        err = _reveal.show(lp)
+        if err:
+            raise ValueError(err)
+
     def status(self):
         eng = self.eng
         now = time.time()
@@ -1759,7 +1774,9 @@ def make_handler(app, user, password):
                 if u.path == "/api/index_info":
                     return self._send(200, app.index_info())
                 if u.path == "/api/status":
-                    return self._send(200, app.status())
+                    st = app.status()
+                    st["reveal"] = _reveal.available() and self.client_address[0] in _reveal.LOCAL
+                    return self._send(200, st)
                 if u.path == "/api/monitor":
                     return self._send(200, app.mon.view())
                 if u.path == "/api/settings":
@@ -1890,6 +1907,10 @@ def make_handler(app, user, password):
                     app.eng.request_cycle(full=True)
                 elif path == "/api/settings":
                     return self._send(200, app.save_settings(body["values"], body.get("mirror_action")))
+                elif path == "/api/reveal":
+                    if not (_reveal.available() and self.client_address[0] in _reveal.LOCAL):
+                        return self._send(403, {"error": "проводник можно открыть только на компьютере, где работает демон, из его окна"})
+                    app.reveal(body["path"])
                 elif path == "/api/open":
                     return self._send(200, {"id": app.open_start(body["path"])})
                 elif path == "/api/jobs/cancel":
